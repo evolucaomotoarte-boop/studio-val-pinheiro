@@ -203,6 +203,8 @@ function AbaInicio({ atendimentos, salvar, servicos, usuario }) {
   const [cat, setCat] = useState("Básicos");
   const [editandoId, setEditandoId] = useState(null);
   const [editForm, setEditForm] = useState({});
+  const [carrinho, setCarrinho] = useState([]);
+  const [qtdSalvas, setQtdSalvas] = useState(0);
 
   const cats = [...new Set(servicos.map(s => s.categoria))];
   const hj = today();
@@ -229,17 +231,33 @@ function AbaInicio({ atendimentos, salvar, servicos, usuario }) {
     setEtapa(2);
   }
 
-  function confirmar() {
+  function adicionarAoCarrinho() {
     const valor = parseFloat(String(precoEditado).replace(",","."));
     if (!valor || valor <= 0) { alert("Informe um valor válido."); return; }
-    const novo = {
-      id:Date.now(), data:hj, servicoId:selServico.id, servicoNome:selServico.nome,
+    const item = {
+      tempId: Date.now()+Math.random(),
+      servicoId:selServico.id, servicoNome:selServico.nome,
       valor, cliente:nomeCliente.trim(), obs:obs.trim(),
       categoria:selServico.categoria, formaPagamento:formaPag
     };
-    salvar([novo, ...atendimentos]);
+    setCarrinho(prev => [...prev, item]);
+    setEtapa(1); setSelServico(null); setPrecoEditado(""); setObs(""); setNomeCliente(""); setFormaPag("PIX");
+  }
+
+  function removerDoCarrinho(tempId) {
+    setCarrinho(prev => prev.filter(i => i.tempId !== tempId));
+  }
+
+  function confirmarCarrinho() {
+    if (carrinho.length === 0) return;
+    const novos = carrinho.map((item,i) => ({
+      id: Date.now()+i, data:hj, ...item
+    })).map(({tempId, ...rest}) => rest);
+    salvar([...novos, ...atendimentos]);
+    setQtdSalvas(novos.length);
+    setCarrinho([]);
     setSucesso(true);
-    setTimeout(() => { setSucesso(false); setEtapa(1); setSelServico(null); setPrecoEditado(""); setObs(""); setNomeCliente(""); setFormaPag("PIX"); }, 2200);
+    setTimeout(() => { setSucesso(false); setEtapa(1); }, 2200);
   }
 
   function iniciarEdicao(a) {
@@ -262,9 +280,10 @@ function AbaInicio({ atendimentos, salvar, servicos, usuario }) {
   if (sucesso) return (
     <div style={{ padding:60, textAlign:"center" }}>
       <div style={{ fontSize:72, marginBottom:16 }}>✨</div>
-      <p style={{ color:C.success, fontSize:22, fontStyle:"italic", margin:"0 0 8px" }}>Registrado!</p>
-      <p style={{ ...S.valorGold, display:"block" }}>{fmt(parseFloat(String(precoEditado).replace(",",".")))}</p>
-      <p style={{ color:C.gray, fontSize:14, marginTop:8 }}>{selServico?.nome} · {formaPag}</p>
+      <p style={{ color:C.success, fontSize:22, fontStyle:"italic", margin:"0 0 8px" }}>
+        {qtdSalvas>1 ? `${qtdSalvas} atendimentos registrados!` : "Registrado!"}
+      </p>
+      <p style={{ color:C.gray, fontSize:14, marginTop:8 }}>Tudo salvo com sucesso</p>
     </div>
   );
 
@@ -295,10 +314,36 @@ function AbaInicio({ atendimentos, salvar, servicos, usuario }) {
         </div>
       </div>
 
+      {/* Carrinho de atendimentos pendentes */}
+      {carrinho.length > 0 && etapa === 1 && (
+        <div style={{ ...S.card, border:`2px solid ${C.gold}`, background:C.goldPale }}>
+          <div style={{ display:"flex", justifyContent:"space-between", alignItems:"center", marginBottom:10 }}>
+            <p style={{ ...S.sectionTitle, margin:0 }}>📝 Para registrar ({carrinho.length})</p>
+            <span style={{ ...S.valorGold, fontSize:20 }}>{fmt(carrinho.reduce((s,i)=>s+i.valor,0))}</span>
+          </div>
+          {carrinho.map(item => (
+            <div key={item.tempId} style={{ display:"flex", alignItems:"center", justifyContent:"space-between", padding:"9px 0", borderBottom:`1px solid rgba(200,151,58,0.25)` }}>
+              <div style={{ flex:1 }}>
+                <p style={{ margin:0, fontSize:14, color:C.text, fontWeight:"bold" }}>{item.servicoNome}</p>
+                <div style={{ display:"flex", gap:6, marginTop:3 }}>
+                  <span style={{ fontSize:11, background:C.white, color:C.brownLight, borderRadius:10, padding:"2px 8px" }}>{item.formaPagamento}</span>
+                  {item.cliente && <span style={{ fontSize:11, color:C.gray }}>{item.cliente}</span>}
+                </div>
+              </div>
+              <span style={{ ...S.valorGold, fontSize:16, marginRight:8 }}>{fmt(item.valor)}</span>
+              <button onClick={()=>removerDoCarrinho(item.tempId)} style={{ background:"none", border:"none", cursor:"pointer", color:"#C0392B", padding:4, fontSize:17 }}>🗑</button>
+            </div>
+          ))}
+          <button style={{ ...S.btn.primary, marginTop:14 }} onClick={confirmarCarrinho}>
+            ✓ Salvar {carrinho.length} atendimento{carrinho.length>1?"s":""}
+          </button>
+        </div>
+      )}
+
       {etapa === 1 && (
         <>
           <div style={{ ...S.card, paddingBottom:12 }}>
-            <p style={S.sectionTitle}>Novo atendimento</p>
+            <p style={S.sectionTitle}>{carrinho.length>0 ? "Adicionar outro serviço" : "Novo atendimento"}</p>
             <div style={{ display:"flex", gap:8, overflowX:"auto", paddingBottom:8 }}>
               {cats.map(c => <button key={c} style={S.pill(cat===c)} onClick={()=>setCat(c)}>{c}</button>)}
             </div>
@@ -338,7 +383,12 @@ function AbaInicio({ atendimentos, salvar, servicos, usuario }) {
           <label style={S.label}>Observação (opcional)</label>
           <input style={{ ...S.input, marginBottom:24 }} value={obs} onChange={e=>setObs(e.target.value)} placeholder="Ex: parcelado em 12x, nail art extra..." />
 
-          <button style={S.btn.primary} onClick={confirmar}>✓ Registrar atendimento</button>
+          <button style={S.btn.primary} onClick={adicionarAoCarrinho}>
+            {carrinho.length>0 ? "+ Adicionar à lista" : "+ Adicionar e continuar"}
+          </button>
+          <p style={{ textAlign:"center", fontSize:12, color:C.gray, fontStyle:"italic", margin:"12px 0 0" }}>
+            Você pode adicionar vários atendimentos antes de salvar tudo de uma vez
+          </p>
         </div>
       )}
 
