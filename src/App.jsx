@@ -227,15 +227,15 @@ function Sheet({ onClose, title, sub, children, footer, tall, steps }) {
   );
 }
 
-function ConfirmSheet({ titulo, texto, ok = "Confirmar", perigo, icone, onResposta }) {
+function ConfirmSheet({ titulo, texto, ok = "Confirmar", cancelar = "Cancelar", perigo, icone, obrigatorio, onResposta }) {
   useEffect(() => {
-    const k = (e) => { if (e.key === "Escape") onResposta(false); };
+    const k = (e) => { if (e.key === "Escape" && !obrigatorio) onResposta(false); };
     window.addEventListener("keydown", k);
     return () => window.removeEventListener("keydown", k);
-  }, [onResposta]);
+  }, [onResposta, obrigatorio]);
   return (
     <>
-      <div className="scrim" style={{ zIndex:50 }} onClick={() => onResposta(false)} />
+      <div className="scrim" style={{ zIndex:50 }} onClick={() => { if (!obrigatorio) onResposta(false); }} />
       <div className="sheet" style={{ zIndex:51 }} role="alertdialog" aria-modal="true" aria-label={titulo}>
         <div className="grab" />
         <div className="sheet-body" style={{ paddingTop:8, alignItems:"center", textAlign:"center" }}>
@@ -245,7 +245,7 @@ function ConfirmSheet({ titulo, texto, ok = "Confirmar", perigo, icone, onRespos
         </div>
         <div className="sheet-foot" style={{ flexDirection:"column", borderTop:0 }}>
           <button className={"btn btn-lg btn-block " + (perigo ? "btn-danger" : "btn-primary")} onClick={() => onResposta(true)} autoFocus>{ok}</button>
-          <button className="btn btn-lg btn-block btn-secondary" onClick={() => onResposta(false)}>Cancelar</button>
+          <button className="btn btn-lg btn-block btn-secondary" onClick={() => onResposta(false)}>{cancelar}</button>
         </div>
       </div>
     </>
@@ -1207,7 +1207,7 @@ export default function App() {
         window.firebase.auth().onAuthStateChanged(user => {
           setUsuario(user);
           setLoadingAuth(false);
-          if (user) carregarDadosNuvem(user.uid);
+          if (user) carregarDadosNuvem(user);
         });
       } catch (e) {
         setFirebaseError("Erro ao conectar com a nuvem: " + e.message);
@@ -1216,7 +1216,8 @@ export default function App() {
     }
   }, []);
 
-  async function carregarDadosNuvem(uid) {
+  async function carregarDadosNuvem(user) {
+    const uid = user.uid;
     if (!dbRef.current) return;
     setSyncStatus("syncing");
     try {
@@ -1245,7 +1246,45 @@ export default function App() {
         if (!tabelaJaAplicada || mesclados.length !== salvos.length) salvarNaNuvem(uid, "servicos", mesclados);
       }
       setSyncStatus("synced");
+      if (listaNuvem) {
+        try { localStorage.setItem("vp_conta_dados", user.email || uid); } catch {}
+      } else if ((atendRef.current || []).length > 0) {
+        // Conta sem dados na nuvem, mas o celular tem atendimentos: oferece trazer
+        oferecerMigracao(user, docSv.exists);
+      }
     } catch (e) { setSyncStatus("error"); }
+  }
+
+  // Troca de conta: leva a cópia deste celular para a conta nova, com um toque.
+  // A conta anterior continua com todos os dados dela na nuvem.
+  async function oferecerMigracao(user, temServicos) {
+    const uid = user.uid, email = user.email || "";
+    let origem = null;
+    try { origem = localStorage.getItem("vp_conta_dados"); } catch {}
+    const local = atendRef.current || [];
+    const total = local.reduce((s, a) => s + (Number(a.valor) || 0), 0);
+    const ok = await confirmar({
+      titulo: "Trazer seus atendimentos para esta conta?",
+      texto: `A conta ${email} ainda não tem atendimentos na nuvem.\n\nNeste celular estão ${local.length} atendimentos (${fmtV(total)})${origem && origem !== email ? ` da conta ${origem}` : ""}.\n\nA conta anterior continua com tudo salvo.`,
+      ok: `Trazer ${local.length} atendimentos`,
+      cancelar: "Começar com a conta vazia",
+      icone: "up",
+      obrigatorio: true,
+    });
+    const lista = atendRef.current || [];
+    if (ok) {
+      await salvarNaNuvem(uid, "atendimentos", lista);
+      if (!temServicos) await salvarNaNuvem(uid, "servicos", servRef.current);
+      try { localStorage.setItem("vp_conta_dados", email || uid); } catch {}
+      garantirBackupDoDia(uid, lista, servRef.current);
+      toast(`${lista.length} atendimentos trazidos para esta conta`);
+    } else {
+      // Guarda uma cópia local antes de limpar a tela, por segurança
+      try { localStorage.setItem("vp_copia_antes_troca_" + today(), JSON.stringify(lista)); localStorage.setItem("vp_conta_dados", email || uid); } catch {}
+      atendRef.current = [];
+      setAtendimentos([]);
+      toast("Conta nova começando vazia", { icone: "check" });
+    }
   }
 
   async function salvarNaNuvem(uid, campo, dados) {
@@ -1327,6 +1366,7 @@ export default function App() {
 
   async function login() {
     const provider = new window.firebase.auth.GoogleAuthProvider();
+    provider.setCustomParameters({ prompt: "select_account" }); // sempre pergunta qual conta usar
     await window.firebase.auth().signInWithPopup(provider);
   }
 
