@@ -196,9 +196,10 @@ const semAcento = (s) => String(s || "").normalize("NFD").replace(/[̀-ͯ]/g, ""
 const PALAVRAS_SERVICO = [
   { chaves:["mao","maos"], id:"emg_mao", exemplo:"mão" },
   { chaves:["pe","pes","pezinho"], id:"emg_pe", exemplo:"pé" },
-  { chaves:["banho","bdg"], id:"bdg_com", sem:"bdg_sem", exemplo:"banho" },
-  { chaves:["bli","blind","blindagem"], id:"bli_com", sem:"bli_sem", exemplo:"bli" },
-  { chaves:["alo","along","alongamento"], id:"alo_com", sem:"alo_sem", exemplo:"alo" },
+  // Na dúvida, sempre o MENOR valor (sem esmaltação). "com" ou "esm" no título → versão com esmaltação.
+  { chaves:["banho","bdg"], id:"bdg_sem", com:"bdg_com", exemplo:"banho" },
+  { chaves:["bli","blind","blindagem"], id:"bli_sem", com:"bli_com", exemplo:"bli" },
+  { chaves:["alo","along","alongamento"], id:"alo_sem", com:"alo_com", exemplo:"alo" },
   { chaves:["man","manut","manutencao"], id:"man_30", exemplo:"manut" },
   { chaves:["cut","cutilagem"], id:"cut_mao", pe:"cut_pe", exemplo:"cut" },
   { chaves:["fran","francesinha"], id:"dec_fra", exemplo:"francesinha" },
@@ -212,7 +213,7 @@ const PALAVRAS_SINAL = ["pg","pago","paga","pagou","sinal"];
 function lerTituloEvento(titulo) {
   const palavras = String(titulo || "").trim().split(/\s+/).filter(Boolean);
   const toks = palavras.map(p => semAcento(p).replace(/[^a-z0-9.,]/g, ""));
-  const temSem = toks.includes("sem");
+  const temCom = toks.some(t => t === "com" || t === "c" || t === "esm" || t.startsWith("esmalt"));
   const ids = [];
   const usados = new Set();
   let sinal = 0;
@@ -235,7 +236,7 @@ function lerTituloEvento(titulo) {
       let id = regra.id;
       if (regra.pe && (prox === "pe" || prox === "pes")) { id = regra.pe; usados.add(i + 1); }
       else if (regra.alo && ["alo","along","alongamento"].includes(prox)) { id = regra.alo; usados.add(i + 1); }
-      else if (regra.sem && temSem) id = regra.sem;
+      else if (regra.com && temCom) id = regra.com;
       if (!ids.includes(id)) ids.push(id);
     }
   }
@@ -1574,7 +1575,7 @@ function AbaAjustes({ servicos, salvarServicos, atendimentos, salvarAtendimentos
             </div>
           ))}
           <div className="row" style={{ minHeight:52 }}><span className="badge b-warn" style={{ minWidth:76, justifyContent:"center" }}>30 pg</span><div className="r-main"><b style={{ fontWeight:500, fontSize:14 }}>Sinal de R$ 30 já pago</b></div></div>
-          <div className="row" style={{ minHeight:52 }}><span className="badge b-neutral" style={{ minWidth:76, justifyContent:"center" }}>sem</span><div className="r-main"><b style={{ fontWeight:500, fontSize:14 }}>Versão sem esmaltação (banho, bli, alo)</b></div></div>
+          <div className="row" style={{ minHeight:52 }}><span className="badge b-neutral" style={{ minWidth:76, justifyContent:"center" }}>com</span><div className="r-main"><b style={{ fontWeight:500, fontSize:14 }}>Versão com esmaltação (banho com, bli com, alo com). Sem "com", o app usa o menor valor.</b></div></div>
           <div className="row" style={{ minHeight:52 }}><span className="badge b-neutral" style={{ minWidth:76, justifyContent:"center" }}>mão e pé</span><div className="r-main"><b style={{ fontWeight:500, fontSize:14 }}>Dois serviços na mesma cliente</b></div></div>
         </section>
       </div>
