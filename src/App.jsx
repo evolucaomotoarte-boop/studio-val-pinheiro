@@ -918,8 +918,10 @@ function AbaRelatorios({ atendimentos }) {
 // ══════════════════════════════════════════════════════════════════════════════
 // ABA CONFIG
 // ══════════════════════════════════════════════════════════════════════════════
-function AbaConfig({ servicos, salvarServicos, atendimentos, salvarAtendimentos, onLogout, usuario }) {
+function AbaConfig({ servicos, salvarServicos, atendimentos, salvarAtendimentos, onLogout, usuario, ultimoBackup }) {
   const [aba, setAba] = useState("precos");
+  const [msgImport, setMsgImport] = useState("");
+  const inputImportRef = useRef(null);
   const [editId, setEditId] = useState(null);
   const [editPreco, setEditPreco] = useState("");
   const [editandoId, setEditandoId] = useState(null);
@@ -958,6 +960,70 @@ function AbaConfig({ servicos, salvarServicos, atendimentos, salvarAtendimentos,
     const url=URL.createObjectURL(blob);
     const link=document.createElement("a");
     link.href=url; link.download=`studio-val-pinheiro-${today()}.csv`; link.click();
+  }
+
+  // Backup completo: todos os atendimentos e serviços, exatamente como estão salvos
+  async function exportarJSON() {
+    const dados = {
+      app: "Studio Val Pinheiro",
+      tipo: "backup-completo",
+      versao: 1,
+      exportadoEm: new Date().toISOString(),
+      conta: usuario ? usuario.email : null,
+      totalAtendimentos: atendimentos.length,
+      atendimentos,
+      servicos,
+    };
+    const nome = `studio-val-pinheiro-backup-${today()}.json`;
+    const blob = new Blob([JSON.stringify(dados, null, 2)], { type:"application/json" });
+    // No iPhone abre o menu de compartilhar: "Salvar em Arquivos", Google Drive, WhatsApp...
+    try {
+      const arquivo = new File([blob], nome, { type:"application/json" });
+      if (navigator.canShare && navigator.canShare({ files:[arquivo] })) {
+        await navigator.share({ files:[arquivo], title:nome });
+        return;
+      }
+    } catch(e) {
+      if (e && e.name === "AbortError") return;
+    }
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url; link.download = nome;
+    document.body.appendChild(link); link.click(); link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 2000);
+  }
+
+  // Restaurar: só ADICIONA o que não existe. Nunca apaga nem altera registros atuais.
+  function importarJSON(e) {
+    const arquivo = e.target.files && e.target.files[0];
+    e.target.value = "";
+    if (!arquivo) return;
+    const leitor = new FileReader();
+    leitor.onload = () => {
+      try {
+        const dados = JSON.parse(leitor.result);
+        const lista = Array.isArray(dados) ? dados : dados.atendimentos;
+        if (!Array.isArray(lista)) throw new Error("formato");
+        const validos = lista.filter(a => a && a.id != null && typeof a.data === "string" && typeof a.valor === "number");
+        const existentes = new Set(atendimentos.map(a => String(a.id)));
+        const novos = validos.filter(a => !existentes.has(String(a.id)));
+        if (novos.length === 0) {
+          setMsgImport(`Nada novo para adicionar: os ${validos.length} atendimentos do arquivo já estão no app.`);
+          return;
+        }
+        if (!confirm(`Adicionar ${novos.length} atendimento(s) do backup?\n\nNenhum registro atual será apagado ou alterado.`)) return;
+        salvarAtendimentos([...atendimentos, ...novos]);
+        if (!Array.isArray(dados) && Array.isArray(dados.servicos)) {
+          const ids = new Set(servicos.map(s => s.id));
+          const extras = dados.servicos.filter(s => s && s.id && !ids.has(s.id));
+          if (extras.length) salvarServicos([...servicos, ...extras]);
+        }
+        setMsgImport(`✓ ${novos.length} atendimento(s) adicionados. Total agora: ${atendimentos.length + novos.length}.`);
+      } catch {
+        setMsgImport("Não consegui ler este arquivo. Escolha o backup .json salvo pelo próprio app.");
+      }
+    };
+    leitor.readAsText(arquivo);
   }
 
   const listaFiltrada = busca
@@ -1055,14 +1121,20 @@ function AbaConfig({ servicos, salvarServicos, atendimentos, salvarAtendimentos,
       {aba==="backup" && (
         <div style={S.card}>
           <p style={S.sectionTitle}>Backup dos dados</p>
-          <p style={{ fontSize:14, color:C.gray, lineHeight:1.7, marginBottom:20 }}>Exporte todos os atendimentos em planilha CSV. Abra no Excel, Google Sheets ou guarde no Google Drive.</p>
-          <button style={S.btn.primary} onClick={exportarCSV}>↓ Exportar planilha CSV</button>
+          <p style={{ fontSize:14, color:C.gray, lineHeight:1.7, marginBottom:20 }}>O backup completo (.json) guarda tudo e serve para restaurar os dados em outra conta. A planilha (.csv) é para abrir no Excel ou Google Sheets.</p>
+          <button style={S.btn.primary} onClick={exportarJSON}>↓ Salvar backup completo (.json)</button>
+          <button style={{ ...S.btn.ghost, width:"100%", marginTop:10 }} onClick={exportarCSV}>↓ Exportar planilha CSV</button>
+          <button style={{ ...S.btn.ghost, width:"100%", marginTop:10 }} onClick={() => inputImportRef.current && inputImportRef.current.click()}>↑ Restaurar backup (.json)</button>
+          <input ref={inputImportRef} type="file" accept=".json,application/json" onChange={importarJSON} style={{ display:"none" }}/>
+          {msgImport && <p style={{ fontSize:13, color:C.brown, lineHeight:1.6, margin:"12px 0 0", fontWeight:"bold" }}>{msgImport}</p>}
+          <p style={{ fontSize:12, color:C.gray, lineHeight:1.6, margin:"10px 0 0" }}>Restaurar só adiciona o que falta. Nada que já está no app é apagado.</p>
           <div style={{ ...S.divider, margin:"24px 0" }}/>
           <div style={{ background:C.goldPale, borderRadius:10, padding:16 }}>
             <p style={{ margin:0, fontSize:13, color:C.brownLight, lineHeight:1.8 }}>
               📊 <strong>{atendimentos.length}</strong> atendimentos registrados<br/>
               💰 Total geral: <strong>{fmt(atendimentos.reduce((s,a)=>s+a.valor,0))}</strong><br/>
-              ☁️ {usuario?"Dados sincronizados com Google":"Dados salvos localmente"}
+              ☁️ {usuario?"Dados sincronizados com Google":"Dados salvos localmente"}<br/>
+              🛡️ Cópia automática na nuvem: <strong>{ultimoBackup ? ultimoBackup.split("-").reverse().join("/") : "feita ao abrir o app"}</strong>
             </p>
           </div>
         </div>
@@ -1109,6 +1181,37 @@ export default function App() {
 
   const firebaseRef = useRef(null);
   const dbRef = useRef(null);
+  const backupDiaRef = useRef(null);
+  const [ultimoBackup, setUltimoBackup] = useState(() => {
+    try { return localStorage.getItem("vp_ultimo_backup_nuvem") || ""; } catch { return ""; }
+  });
+
+  // Cópia de segurança diária na nuvem (documento separado, nunca sobrescreve os dados principais).
+  // Guarda o estado do primeiro uso de cada dia em usuarios/{uid}/dados/backup_AAAA-MM-DD.
+  async function garantirBackupDoDia(uid, listaAtend, listaServ) {
+    if (!dbRef.current || !uid || !Array.isArray(listaAtend) || listaAtend.length === 0) return;
+    const hoje = today();
+    if (backupDiaRef.current === hoje || backupDiaRef.current === "andamento") return;
+    backupDiaRef.current = "andamento";
+    try {
+      const ref = dbRef.current.collection("usuarios").doc(uid).collection("dados").doc(`backup_${hoje}`);
+      const snap = await ref.get();
+      if (!snap.exists) {
+        await ref.set({
+          tipo: "backup-automatico",
+          criadoEm: new Date().toISOString(),
+          totalAtendimentos: listaAtend.length,
+          atendimentos: listaAtend,
+          servicos: listaServ || [],
+        });
+      }
+      backupDiaRef.current = hoje;
+      setUltimoBackup(hoje);
+      try { localStorage.setItem("vp_ultimo_backup_nuvem", hoje); } catch {}
+    } catch(e) {
+      backupDiaRef.current = null; // tenta de novo no próximo salvamento; não atrapalha o uso
+    }
+  }
 
   useEffect(() => {
     const scripts = [
@@ -1148,7 +1251,10 @@ export default function App() {
     try {
       const docAt = await dbRef.current.collection("usuarios").doc(uid).collection("dados").doc("atendimentos").get();
       const docSv = await dbRef.current.collection("usuarios").doc(uid).collection("dados").doc("servicos").get();
-      if (docAt.exists) setAtendimentos(docAt.data().lista || []);
+      const listaNuvem = docAt.exists ? (docAt.data().lista || []) : null;
+      if (listaNuvem) setAtendimentos(listaNuvem);
+      const servNuvem = docSv.exists ? (docSv.data().lista || []) : [];
+      if (listaNuvem) garantirBackupDoDia(uid, listaNuvem, servNuvem);
       if (docSv.exists) {
         // Mescla preços e serviços novos da tabela 2027 sem apagar customizações
         const salvos = docSv.data().lista || SERVICOS_PADRAO;
@@ -1181,6 +1287,8 @@ export default function App() {
   }
 
   function salvarAtendimentos(lista) {
+    // Antes da primeira alteração do dia, guarda uma cópia do estado anterior
+    if (usuario) garantirBackupDoDia(usuario.uid, atendimentos, servicos);
     setAtendimentos(lista);
     if (usuario) salvarNaNuvem(usuario.uid, "atendimentos", lista);
   }
@@ -1241,7 +1349,7 @@ export default function App() {
         {aba==="inicio" && <AbaInicio atendimentos={atendimentos} salvar={salvarAtendimentos} servicos={servicos} usuario={usuario}/>}
         {aba==="calendario" && <AbaCalendario atendimentos={atendimentos} salvar={salvarAtendimentos} servicos={servicos}/>}
         {aba==="relatorios" && <AbaRelatorios atendimentos={atendimentos}/>}
-        {aba==="config" && <AbaConfig servicos={servicos} salvarServicos={salvarServicos} atendimentos={atendimentos} salvarAtendimentos={salvarAtendimentos} onLogout={logout} usuario={usuario}/>}
+        {aba==="config" && <AbaConfig servicos={servicos} salvarServicos={salvarServicos} atendimentos={atendimentos} salvarAtendimentos={salvarAtendimentos} onLogout={logout} usuario={usuario} ultimoBackup={ultimoBackup}/>}
       </div>
     </div>
   );
