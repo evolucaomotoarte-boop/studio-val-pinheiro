@@ -1149,7 +1149,24 @@ export default function App() {
       const docAt = await dbRef.current.collection("usuarios").doc(uid).collection("dados").doc("atendimentos").get();
       const docSv = await dbRef.current.collection("usuarios").doc(uid).collection("dados").doc("servicos").get();
       if (docAt.exists) setAtendimentos(docAt.data().lista || []);
-      if (docSv.exists) setServicos(docSv.data().lista || SERVICOS_PADRAO);
+      if (docSv.exists) {
+        // Mescla preços e serviços novos da tabela 2027 sem apagar customizações
+        const salvos = docSv.data().lista || SERVICOS_PADRAO;
+        const precosPadrao = Object.fromEntries(SERVICOS_PADRAO.map(s => [s.id, s]));
+        const mesclados = [
+          // Atualiza preços dos serviços já existentes; adiciona novos da tabela padrão
+          ...SERVICOS_PADRAO.map(padrao => {
+            const salvo = salvos.find(s => s.id === padrao.id);
+            // Mantém customizações do usuário (precoEditavel), mas atualiza preço padrão
+            return salvo ? { ...salvo, preco: padrao.preco, nome: padrao.nome } : padrao;
+          }),
+          // Mantém serviços customizados que não existem na tabela padrão
+          ...salvos.filter(s => !precosPadrao[s.id]),
+        ];
+        setServicos(mesclados);
+        // Salva na nuvem para persistir a atualização
+        salvarNaNuvem(uid, "servicos", mesclados);
+      }
       setSyncStatus("synced");
     } catch(e) { setSyncStatus("error"); }
   }
