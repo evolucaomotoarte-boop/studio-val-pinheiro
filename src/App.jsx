@@ -272,6 +272,13 @@ function registroDoEvento(ev, atendimentos) {
   const itens = atendimentos.filter(a => a.agendaEventoId === ev.id || (a.data === ev.data && a.cliente && semAcento(a.cliente).trim() === nome));
   return itens.length ? { itens, total: itens.reduce((x, a) => x + a.valor, 0) } : null;
 }
+// Compromissos que não são clientes (ex.: "Dança", "Notas fiscais")
+const IGNORAR_PADRAO = ["dança", "notas fiscais"];
+const normFrase = (s) => semAcento(s).replace(/[^a-z0-9]+/g, " ").trim();
+function ehCompromissoIgnorado(titulo, lista) {
+  const t = " " + normFrase(titulo) + " ";
+  return (lista || []).some(w => { const x = normFrase(w); return x && t.includes(" " + x + " "); });
+}
 function lerTokenAgenda() {
   try {
     const t = JSON.parse(localStorage.getItem("vp_gcal") || "null");
@@ -596,10 +603,10 @@ function RegistrarSheet({ servicos, data, pre, onClose, onSalvar }) {
 // ══════════════════════════════════════════════════════════════════════════════
 // EDITAR ATENDIMENTO
 // ══════════════════════════════════════════════════════════════════════════════
-function EditarSheet({ a, comData, comServico, onClose, onSalvar, onExcluir }) {
+function EditarSheet({ a, comData, comServico, sugestoes, onClose, onSalvar, onExcluir }) {
   const [f, setF] = useState({
     servicoNome: a.servicoNome, valor: String(a.valor).replace(".", ","),
-    formaPagamento: a.formaPagamento || "PIX", cliente: a.cliente || "", obs: a.obs || "", data: a.data,
+    formaPagamento: a.formaPagamento || "PIX", cliente: a.cliente || "", obs: a.obs || "", data: a.data, eventoId: null,
   });
   const [erro, setErro] = useState("");
   const set = (k, v) => { setF(prev => ({ ...prev, [k]: v })); setErro(""); };
@@ -611,6 +618,7 @@ function EditarSheet({ a, comData, comServico, onClose, onSalvar, onExcluir }) {
     const mud = { valor, formaPagamento: f.formaPagamento, cliente: f.cliente.trim(), obs: f.obs.trim() };
     if (comServico && f.servicoNome.trim()) mud.servicoNome = f.servicoNome.trim();
     if (comData) mud.data = f.data;
+    if (f.eventoId) mud.agendaEventoId = f.eventoId;
     onSalvar(mud);
   }
 
@@ -636,7 +644,22 @@ function EditarSheet({ a, comData, comServico, onClose, onSalvar, onExcluir }) {
           {FORMAS_PAGAMENTO.map(p => <button key={p} className={f.formaPagamento === p ? "on" : ""} aria-pressed={f.formaPagamento === p} onClick={() => set("formaPagamento", p)}><Icon n={pagInfo(p).ic} />{p}</button>)}
         </div>
       </div>
-      <div className="field"><label htmlFor="ed-cli">Cliente</label><input id="ed-cli" className="input" value={f.cliente} onChange={e => set("cliente", e.target.value)} placeholder="Nome da cliente ou aluna" /></div>
+      <div className="field">
+        <label htmlFor="ed-cli">Cliente</label>
+        <input id="ed-cli" className="input" value={f.cliente} onChange={e => { set("cliente", e.target.value); set("eventoId", null); }} placeholder="Nome da cliente ou aluna" />
+        {sugestoes && sugestoes.length > 0 && (
+          <>
+            <span className="help">Foi de uma cliente da agenda? Toque para ligar e não contar duas vezes:</span>
+            <div className="chips" style={{ marginInline:0, padding:0, flexWrap:"wrap" }}>
+              {sugestoes.map(sg => (
+                <button key={sg.id} className={"chip" + (f.eventoId === sg.id ? " on" : "")} aria-pressed={f.eventoId === sg.id} onClick={() => { setF(prev => ({ ...prev, cliente: sg.nome, eventoId: prev.eventoId === sg.id ? null : sg.id })); setErro(""); }}>
+                  {f.eventoId === sg.id && <Icon n="check" className="i i-sm" />}{sg.hora} {sg.nome}
+                </button>
+              ))}
+            </div>
+          </>
+        )}
+      </div>
       <div className="field"><label htmlFor="ed-obs">Observação</label><input id="ed-obs" className="input" value={f.obs} onChange={e => set("obs", e.target.value)} /></div>
       {comData && (
         <div className="field">
@@ -662,7 +685,7 @@ function LinhaAtendimento({ a, onClick, mostrarData }) {
   );
 }
 
-function LinhaEvento({ ev, reg, podeRegistrar, onRegistrar, onAbrir }) {
+function LinhaEvento({ ev, reg, podeRegistrar, onRegistrar, onAbrir, onIgnorar }) {
   const pendente = !reg;
   return (
     <div className={"row" + (reg ? " done" : ev.sinal > 0 ? " sinal" : "")} onClick={reg && onAbrir ? () => onAbrir(reg.itens[0]) : undefined} style={reg && onAbrir ? { cursor:"pointer" } : undefined}>
@@ -673,6 +696,7 @@ function LinhaEvento({ ev, reg, podeRegistrar, onRegistrar, onAbrir }) {
           {reg ? <><span className="badge b-ok"><Icon n="check" className="i i-sm" />Registrado</span>{fmtV(reg.total)}</>
             : <>
                 {ev.semServico ? <span className="badge b-err">Sem serviço no título</span> : <span>{ev.servicos.map(x => x.nome).join(" + ")}</span>}
+                {ev.semServico && onIgnorar && <button className="link" style={{ minHeight:32, fontSize:13 }} onClick={(e) => { e.stopPropagation(); onIgnorar(ev); }}>Não é cliente</button>}
                 {ev.sinal > 0 && <span className="badge b-warn">Sinal {fmtV(ev.sinal)}</span>}
               </>}
         </small>
@@ -727,7 +751,7 @@ function SyncTag({ status, usuario }) {
 // ══════════════════════════════════════════════════════════════════════════════
 // ABA INÍCIO
 // ══════════════════════════════════════════════════════════════════════════════
-function AbaInicio({ atendimentos, usuario, syncStatus, onRegistrar, onEditar, onTentarSync, onAjustes, eventos, gcal, onConectar, onAtualizarAgenda, onRegistrarEvento, onVerAgenda }) {
+function AbaInicio({ atendimentos, usuario, syncStatus, onRegistrar, onEditar, onTentarSync, onAjustes, eventos, gcal, onConectar, onAtualizarAgenda, onRegistrarEvento, onVerAgenda, onIgnorarEvento }) {
   const [aberto, setAberto] = useState(null);
   const hj = today();
   const atendHoje = atendimentos.filter(a => a.data === hj);
@@ -789,7 +813,7 @@ function AbaInicio({ atendimentos, usuario, syncStatus, onRegistrar, onEditar, o
           {gcal.status !== "ok" && <div style={{ padding:"0 16px 12px" }}><AvisoAgenda gcal={gcal} onConectar={onConectar} onAtualizar={onAtualizarAgenda} compacto /></div>}
           {gcal.status === "ok" && eventosHoje.length === 0 && <p style={{ padding:"0 16px 14px", color:"var(--text-3)", fontSize:14 }}>Nenhuma cliente marcada para hoje.</p>}
           {gcal.status === "ok" && eventosHoje.length > 0 && pendHoje.length === 0 && <p style={{ padding:"0 16px 14px", color:"var(--success)", fontSize:14, fontWeight:600 }}>Todas as clientes de hoje já foram registradas.</p>}
-          {pendHoje.slice(0, 5).map(ev => <LinhaEvento key={ev.id} ev={ev} podeRegistrar onRegistrar={onRegistrarEvento} />)}
+          {pendHoje.slice(0, 5).map(ev => <LinhaEvento key={ev.id} ev={ev} podeRegistrar onRegistrar={onRegistrarEvento} onIgnorar={onIgnorarEvento} />)}
           {pendHoje.length > 5 && <div className="card-b" style={{ paddingTop:8 }}><button className="link" onClick={onVerAgenda}>Mais {pendHoje.length - 5} na agenda</button></div>}
         </section>
       )}
@@ -837,7 +861,7 @@ function AbaInicio({ atendimentos, usuario, syncStatus, onRegistrar, onEditar, o
 // ══════════════════════════════════════════════════════════════════════════════
 // ABA AGENDA (calendário) — lançar em dia passado + editar data
 // ══════════════════════════════════════════════════════════════════════════════
-function AbaAgenda({ atendimentos, eventos, gcal, onConectar, onAtualizar, onEditar, onLancar, onRegistrarEvento, onAjustes }) {
+function AbaAgenda({ atendimentos, eventos, gcal, onConectar, onAtualizar, onEditar, onLancar, onRegistrarEvento, onAjustes, onIgnorarEvento }) {
   const [modo, setModo] = useState("dia");
   const hj = today();
   const [diaSel, setDiaSel] = useState(hj);
@@ -889,11 +913,15 @@ function AbaAgenda({ atendimentos, eventos, gcal, onConectar, onAtualizar, onEdi
         {(recebido > 0 || aReceber > 0) && <span style={{ fontSize:13, color:"var(--text-3)" }}>{fmtV(recebido)} recebido{aReceber > 0 ? ` · ${fmtV(aReceber)} a receber` : ""}</span>}
       </div>
 
+      {foraAgenda.some(a => !a.cliente) && linhas.some(l => !l.reg) && (
+        <div className="banner bn-warn"><Icon n="alert" /><span><b>Tem atendimento sem nome de cliente neste dia.</b> Se foi de alguém da agenda, toque nele e escolha a cliente. Assim não conta duas vezes na previsão.</span></div>
+      )}
+
       <section className="card" aria-label="Clientes do dia">
         {linhas.length === 0 && foraAgenda.length === 0 && (
           <p style={{ padding:"16px", color:"var(--text-3)", fontSize:14 }}>{gcal.status === "ok" ? "Nenhuma cliente marcada neste dia." : "Nenhum atendimento neste dia."}</p>
         )}
-        {linhas.map(({ ev, reg }) => <LinhaEvento key={ev.id} ev={ev} reg={reg} podeRegistrar={ev.data <= hj} onRegistrar={onRegistrarEvento} onAbrir={(a) => onEditar(a, { comData:true, comServico:true })} />)}
+        {linhas.map(({ ev, reg }) => <LinhaEvento key={ev.id} ev={ev} reg={reg} podeRegistrar={ev.data <= hj} onRegistrar={onRegistrarEvento} onIgnorar={onIgnorarEvento} onAbrir={(a) => onEditar(a, { comData:true, comServico:true })} />)}
         {foraAgenda.length > 0 && linhas.length > 0 && <div className="card-h" style={{ borderTop:"1px solid var(--border)" }}><h3 style={{ fontSize:14 }}>Registrados fora da agenda</h3></div>}
         {foraAgenda.map(a => <LinhaAtendimento key={a.id} a={a} onClick={() => onEditar(a, { comData:true, comServico:true })} />)}
       </section>
@@ -1015,7 +1043,7 @@ function BarrasPrevisao({ itens }) {
   );
 }
 
-function AbaPrevisao({ atendimentos, eventos, gcal, meta, onConectar, onAtualizar, onRegistrarEvento, onAjustes, onMeta }) {
+function AbaPrevisao({ atendimentos, eventos, gcal, meta, onConectar, onAtualizar, onRegistrarEvento, onAjustes, onMeta, onIgnorarEvento }) {
   const [periodo, setPeriodo] = useState("semana");
   const hj = today();
   const [ano, mes] = hj.split("-").map(Number);
@@ -1117,7 +1145,7 @@ function AbaPrevisao({ atendimentos, eventos, gcal, meta, onConectar, onAtualiza
       </section>
 
       {semServico.length > 0 && (
-        <div className="banner bn-err"><Icon n="alert" /><span><b>{semServico.length === 1 ? `${semServico[0].nome} (${diaCurto(semServico[0].data)} ${semServico[0].hora})` : `${semServico.length} clientes`}</b> sem serviço no título da agenda. Escreva "mão", "pé", "alo"… no evento para entrar na previsão.</span></div>
+        <div className="banner bn-err"><Icon n="alert" /><span><b>{semServico.length === 1 ? `${semServico[0].nome} (${diaCurto(semServico[0].data)} ${semServico[0].hora})` : `${semServico.length} clientes`}</b> sem serviço no título da agenda. Escreva "mão", "pé", "alo"… no evento para entrar na previsão. Se não for cliente, toque em "Não é cliente" na lista abaixo.</span></div>
       )}
 
       {comSinal.length > 0 && (
@@ -1139,7 +1167,7 @@ function AbaPrevisao({ atendimentos, eventos, gcal, meta, onConectar, onAtualiza
           {Object.entries(porDia).map(([d, lista]) => (
             <div key={d}>
               <div style={{ padding:"10px 16px 4px", font:"700 13px var(--font-body)", color:"var(--text-3)", borderTop:"1px solid var(--border)" }}>{d === hj ? "Hoje" : diaLabel(d)}</div>
-              {lista.map(ev => <LinhaEvento key={ev.id} ev={ev} podeRegistrar={ev.data <= hj} onRegistrar={onRegistrarEvento} />)}
+              {lista.map(ev => <LinhaEvento key={ev.id} ev={ev} podeRegistrar={ev.data <= hj} onRegistrar={onRegistrarEvento} onIgnorar={onIgnorarEvento} />)}
             </div>
           ))}
         </section>
@@ -1317,11 +1345,12 @@ function AbaRelatorios({ atendimentos, onRegistrar, onAjustes }) {
 // ══════════════════════════════════════════════════════════════════════════════
 // ABA AJUSTES
 // ══════════════════════════════════════════════════════════════════════════════
-function AbaAjustes({ servicos, salvarServicos, atendimentos, salvarAtendimentos, onLogout, usuario, syncStatus, ultimoBackup, tema, setTema, onEditar, subInicial, onVoltarInicio, gcal, agendaId, meta, onSalvarConfig, onConectarAgenda, onDesconectarAgenda }) {
+function AbaAjustes({ servicos, salvarServicos, atendimentos, salvarAtendimentos, onLogout, usuario, syncStatus, ultimoBackup, tema, setTema, onEditar, subInicial, onVoltarInicio, gcal, agendaId, meta, onSalvarConfig, onConectarAgenda, onDesconectarAgenda, ignorar }) {
   const { toast, confirmar } = useUI();
   const [sub, setSub] = useState(subInicial || null);
   const [agendaLocal, setAgendaLocal] = useState(agendaId);
   const [metaLocal, setMetaLocal] = useState(meta ? String(meta) : "");
+  const [novoIgnorar, setNovoIgnorar] = useState("");
   const [editId, setEditId] = useState(null);
   const [editPreco, setEditPreco] = useState("");
   const [busca, setBusca] = useState("");
@@ -1513,6 +1542,25 @@ function AbaAjustes({ servicos, salvarServicos, atendimentos, salvarAtendimentos
               <button className="btn btn-primary btn-block" onClick={onConectarAgenda}><Icon n="refresh" />Atualizar conexão</button>
               <button className="btn btn-danger-soft btn-block" onClick={async () => { if (await confirmar({ titulo: "Desconectar a agenda?", texto: "Os atendimentos registrados continuam salvos. Só deixa de mostrar as clientes da agenda.", ok: "Desconectar", perigo: true, icone: "cal" })) onDesconectarAgenda(); }}>Desconectar</button>
             </>}
+        <section className="card" aria-label="Não são clientes">
+          <div className="card-h"><h3>Não são clientes</h3></div>
+          <p style={{ padding:"0 16px 10px", fontSize:14, color:"var(--text-2)" }}>Eventos com estas palavras no título ficam fora da agenda de clientes e da previsão.</p>
+          <div className="card-b" style={{ display:"grid", gap:12, paddingTop:0 }}>
+            <div style={{ display:"flex", gap:8, flexWrap:"wrap" }}>
+              {(ignorar || []).length === 0 && <span style={{ fontSize:14, color:"var(--text-3)" }}>Nenhum por enquanto.</span>}
+              {(ignorar || []).map(w => (
+                <span key={w} className="chip" style={{ paddingRight:6 }}>{w}
+                  <button className="icon-btn" style={{ width:32, height:32, background:"transparent" }} aria-label={`Voltar a contar ${w}`} onClick={() => { onSalvarConfig({ ignorar: ignorar.filter(x => x !== w) }); toast(`"${w}" volta a aparecer`); }}><Icon n="x" className="i i-sm" /></button>
+                </span>
+              ))}
+            </div>
+            <div style={{ display:"flex", gap:8 }}>
+              <input className="input" style={{ flex:1, minWidth:0 }} value={novoIgnorar} onChange={e => setNovoIgnorar(e.target.value)} placeholder="Ex.: academia, médico" aria-label="Palavra para ignorar" onKeyDown={e => { if (e.key === "Enter" && novoIgnorar.trim()) { onSalvarConfig({ ignorar: [...(ignorar || []), novoIgnorar.trim().toLowerCase()] }); setNovoIgnorar(""); } }} />
+              <button className="btn btn-secondary" disabled={!novoIgnorar.trim()} onClick={() => { onSalvarConfig({ ignorar: [...(ignorar || []), novoIgnorar.trim().toLowerCase()] }); setNovoIgnorar(""); }}><Icon n="plus" />Adicionar</button>
+            </div>
+          </div>
+        </section>
+
         <section className="card" aria-label="Como escrever na agenda">
           <div className="card-h"><h3>Como escrever na agenda</h3></div>
           <p style={{ padding:"0 16px 8px", fontSize:14, color:"var(--text-2)" }}>Nome da cliente e o serviço no título, como "Tainara pé 30 pg".</p>
@@ -1631,6 +1679,7 @@ export default function App() {
   const lerLS = (k) => { try { return localStorage.getItem(k); } catch { return null; } };
   const [agendaId, setAgendaId] = useState(() => lerLS("vp_agenda_id") || AGENDA_PADRAO);
   const [meta, setMeta] = useState(() => Number(lerLS("vp_meta")) || 0);
+  const [ignorar, setIgnorar] = useState(() => { try { const v = JSON.parse(lerLS("vp_ignorar") || "null"); return Array.isArray(v) ? v : IGNORAR_PADRAO; } catch { return IGNORAR_PADRAO; } });
   const [gcal, setGcal] = useState(() => ({ status: lerTokenAgenda() ? "ok" : agendaFoiConectada() ? "expirado" : "desconectado", eventos: [], atualizadoEm: null, erro: "", carregando: false }));
   const agendaIdRef = useRef(agendaId);
   useEffect(() => { agendaIdRef.current = agendaId; }, [agendaId]);
@@ -1771,6 +1820,7 @@ export default function App() {
           const c = docCfg.data() || {};
           if (typeof c.meta === "number") { setMeta(c.meta); try { localStorage.setItem("vp_meta", String(c.meta)); } catch {} }
           if (c.agendaId) { setAgendaId(c.agendaId); agendaIdRef.current = c.agendaId; try { localStorage.setItem("vp_agenda_id", c.agendaId); } catch {} }
+          if (Array.isArray(c.ignorar)) { setIgnorar(c.ignorar); try { localStorage.setItem("vp_ignorar", JSON.stringify(c.ignorar)); } catch {} }
         }
       } catch {}
       if (listaNuvem) {
@@ -1861,11 +1911,19 @@ export default function App() {
     });
   }
 
-  function abrirEdicao(a, opts = {}) { setEdicao({ a, ...opts }); }
+  // Ao editar um atendimento sem vínculo, sugere as clientes da agenda daquele dia ainda não registradas
+  function abrirEdicao(a, opts = {}) {
+    const sugestoes = a.agendaEventoId ? [] : eventos.filter(e => e.data === a.data && !registroDoEvento(e, atendRef.current)).map(e => ({ id: e.id, nome: e.nome, hora: e.hora }));
+    setEdicao({ a, sugestoes, ...opts });
+  }
 
   // ── Configurações (meta e agenda), salvas no celular e na nuvem ──
   function salvarConfig(parcial) {
-    const nova = { meta, agendaId, ...parcial };
+    const nova = { meta, agendaId, ignorar, ...parcial };
+    if ("ignorar" in parcial) {
+      nova.ignorar = [...new Set(nova.ignorar.map(w => String(w).trim()).filter(Boolean))];
+      setIgnorar(nova.ignorar); try { localStorage.setItem("vp_ignorar", JSON.stringify(nova.ignorar)); } catch {}
+    }
     if ("meta" in parcial) { setMeta(nova.meta); try { localStorage.setItem("vp_meta", String(nova.meta)); } catch {} }
     if ("agendaId" in parcial) {
       setAgendaId(nova.agendaId); agendaIdRef.current = nova.agendaId;
@@ -1874,7 +1932,7 @@ export default function App() {
       setTimeout(() => carregarEventos(), 0);
     }
     const u = usuarioRef.current;
-    if (u && dbRef.current) dbRef.current.collection("usuarios").doc(u.uid).collection("dados").doc("config").set({ meta: nova.meta, agendaId: nova.agendaId }).catch(() => {});
+    if (u && dbRef.current) dbRef.current.collection("usuarios").doc(u.uid).collection("dados").doc("config").set({ meta: nova.meta, agendaId: nova.agendaId, ignorar: nova.ignorar }).catch(() => {});
   }
 
   // ── Google Agenda (somente leitura) ──
@@ -1945,7 +2003,14 @@ export default function App() {
     if (usuario && (aba === "agenda" || aba === "previsao") && (!gcal.atualizadoEm || Date.now() - gcal.atualizadoEm > 2 * 60 * 1000)) carregarEventos();
   }, [aba]); // eslint-disable-line
 
-  const eventos = useMemo(() => gcal.eventos.map(ev => eventoParaItem(ev, servicos)).filter(Boolean), [gcal.eventos, servicos]);
+  const eventos = useMemo(() => gcal.eventos.filter(ev => !ehCompromissoIgnorado(ev.summary, ignorar)).map(ev => eventoParaItem(ev, servicos)).filter(Boolean), [gcal.eventos, servicos, ignorar]);
+
+  function ignorarEvento(ev) {
+    const antes = ignorar;
+    const termo = ev.titulo.trim().toLowerCase();
+    salvarConfig({ ignorar: [...ignorar, termo] });
+    toast(`"${ev.titulo.trim()}" não conta mais como cliente`, { acao: { label: "Desfazer", fn: () => salvarConfig({ ignorar: antes }) } });
+  }
 
   function registrarEvento(ev) {
     const [principal, ...extras] = ev.servicos;
@@ -2005,11 +2070,11 @@ export default function App() {
   else conteudo = (
     <div className="app">
       <main>
-        {aba === "inicio" && <AbaInicio atendimentos={atendimentos} usuario={usuario} syncStatus={syncStatus} onRegistrar={() => setRegistrar({ data: today() })} onEditar={abrirEdicao} onTentarSync={tentarSync} onAjustes={() => abrirAjustes()} eventos={eventos} gcal={gcal} onConectar={conectarAgenda} onAtualizarAgenda={carregarEventos} onRegistrarEvento={registrarEvento} onVerAgenda={() => irPara("agenda")} />}
-        {aba === "agenda" && <AbaAgenda atendimentos={atendimentos} eventos={eventos} gcal={gcal} onConectar={conectarAgenda} onAtualizar={carregarEventos} onEditar={abrirEdicao} onLancar={(data) => setRegistrar({ data })} onRegistrarEvento={registrarEvento} onAjustes={() => abrirAjustes()} />}
-        {aba === "previsao" && <AbaPrevisao atendimentos={atendimentos} eventos={eventos} gcal={gcal} meta={meta} onConectar={conectarAgenda} onAtualizar={carregarEventos} onRegistrarEvento={registrarEvento} onAjustes={() => abrirAjustes()} onMeta={() => abrirAjustes("meta")} />}
+        {aba === "inicio" && <AbaInicio atendimentos={atendimentos} usuario={usuario} syncStatus={syncStatus} onRegistrar={() => setRegistrar({ data: today() })} onEditar={abrirEdicao} onTentarSync={tentarSync} onAjustes={() => abrirAjustes()} eventos={eventos} gcal={gcal} onConectar={conectarAgenda} onAtualizarAgenda={carregarEventos} onRegistrarEvento={registrarEvento} onVerAgenda={() => irPara("agenda")} onIgnorarEvento={ignorarEvento} />}
+        {aba === "agenda" && <AbaAgenda atendimentos={atendimentos} eventos={eventos} gcal={gcal} onConectar={conectarAgenda} onAtualizar={carregarEventos} onEditar={abrirEdicao} onLancar={(data) => setRegistrar({ data })} onRegistrarEvento={registrarEvento} onAjustes={() => abrirAjustes()} onIgnorarEvento={ignorarEvento} />}
+        {aba === "previsao" && <AbaPrevisao atendimentos={atendimentos} eventos={eventos} gcal={gcal} meta={meta} onConectar={conectarAgenda} onAtualizar={carregarEventos} onRegistrarEvento={registrarEvento} onAjustes={() => abrirAjustes()} onMeta={() => abrirAjustes("meta")} onIgnorarEvento={ignorarEvento} />}
         {aba === "relatorios" && <AbaRelatorios atendimentos={atendimentos} onRegistrar={() => setRegistrar({ data: today() })} onAjustes={() => abrirAjustes()} />}
-        {aba === "ajustes" && <AbaAjustes key={ajustesSub || "main"} servicos={servicos} salvarServicos={salvarServicos} atendimentos={atendimentos} salvarAtendimentos={salvarAtendimentos} onLogout={logout} usuario={usuario} syncStatus={syncStatus} ultimoBackup={ultimoBackup} tema={tema} setTema={setTema} onEditar={abrirEdicao} subInicial={ajustesSub} onVoltarInicio={() => irPara(ajustesSub === "meta" ? "previsao" : "inicio")} gcal={gcal} agendaId={agendaId} meta={meta} onSalvarConfig={salvarConfig} onConectarAgenda={conectarAgenda} onDesconectarAgenda={desconectarAgenda} />}
+        {aba === "ajustes" && <AbaAjustes key={ajustesSub || "main"} servicos={servicos} salvarServicos={salvarServicos} atendimentos={atendimentos} salvarAtendimentos={salvarAtendimentos} onLogout={logout} usuario={usuario} syncStatus={syncStatus} ultimoBackup={ultimoBackup} tema={tema} setTema={setTema} onEditar={abrirEdicao} subInicial={ajustesSub} onVoltarInicio={() => irPara(ajustesSub === "meta" ? "previsao" : "inicio")} gcal={gcal} agendaId={agendaId} meta={meta} onSalvarConfig={salvarConfig} onConectarAgenda={conectarAgenda} onDesconectarAgenda={desconectarAgenda} ignorar={ignorar} />}
       </main>
 
       <nav className="tabbar" aria-label="Menu">
@@ -2021,7 +2086,7 @@ export default function App() {
       </nav>
 
       {registrar && <RegistrarSheet servicos={servicos} data={registrar.data} pre={registrar.pre} onClose={() => setRegistrar(null)} onSalvar={(itens) => registrarItens(itens, registrar.data)} />}
-      {edicao && <EditarSheet a={edicao.a} comData={edicao.comData} comServico={edicao.comServico} onClose={() => setEdicao(null)} onSalvar={salvarEdicao} onExcluir={excluirEdicao} />}
+      {edicao && <EditarSheet a={edicao.a} comData={edicao.comData} comServico={edicao.comServico} sugestoes={edicao.sugestoes} onClose={() => setEdicao(null)} onSalvar={salvarEdicao} onExcluir={excluirEdicao} />}
     </div>
   );
 
