@@ -291,7 +291,7 @@ function janelaAgenda() {
   const hj = new Date();
   const ini = new Date(Math.min(inicioDaSemana(hj).getTime(), new Date(hj.getFullYear(), hj.getMonth(), 1).getTime(), hj.getTime() - 7 * 864e5));
   const fimSemana = new Date(inicioDaSemana(hj)); fimSemana.setDate(fimSemana.getDate() + 6);
-  const fim = new Date(Math.max(new Date(hj.getFullYear(), hj.getMonth() + 1, 0).getTime(), fimSemana.getTime(), hj.getTime() + 21 * 864e5));
+  const fim = new Date(Math.max(new Date(hj.getFullYear(), hj.getMonth() + 2, 0).getTime(), fimSemana.getTime(), hj.getTime() + 21 * 864e5));
   return [isoLocal(ini), isoLocal(fim)];
 }
 async function buscarEventosGoogle(token, agendaId) {
@@ -871,17 +871,10 @@ function AbaAgenda({ atendimentos, eventos, gcal, onConectar, onAtualizar, onEdi
       <button role="tab" aria-selected={modo === "mes"} className={modo === "mes" ? "on" : ""} onClick={() => setModo("mes")}>Mês</button>
     </div>
   );
-  if (modo === "mes") return <AgendaMes atendimentos={atendimentos} onEditar={onEditar} onLancar={onLancar} seg={seg} onAjustes={onAjustes} />;
+  if (modo === "mes") return <AgendaMes atendimentos={atendimentos} eventos={eventos} gcal={gcal} onConectar={onConectar} onAtualizar={onAtualizar} onEditar={onEditar} onLancar={onLancar} onRegistrarEvento={onRegistrarEvento} onIgnorarEvento={onIgnorarEvento} seg={seg} />;
 
   const dias = Array.from({ length: 17 }, (_, i) => { const d = new Date(); d.setDate(d.getDate() - 3 + i); return isoLocal(d); });
   const temEvento = new Set(eventos.map(e => e.data));
-  const evDia = eventos.filter(e => e.data === diaSel).sort((a, b) => a.hora.localeCompare(b.hora));
-  const linhas = evDia.map(ev => ({ ev, reg: registroDoEvento(ev, atendimentos) }));
-  const ligados = new Set(linhas.flatMap(l => l.reg ? l.reg.itens.map(a => a.id) : []));
-  const foraAgenda = atendimentos.filter(a => a.data === diaSel && !ligados.has(a.id));
-  const recebido = atendimentos.filter(a => a.data === diaSel).reduce((x, a) => x + a.valor, 0);
-  const aReceber = linhas.filter(l => !l.reg).reduce((x, l) => x + (l.ev.semServico ? 0 : Math.max(0, l.ev.valor - l.ev.sinal)), 0);
-  const isFuturo = diaSel > hj;
   const status = gcal.carregando ? "Atualizando…" : gcal.atualizadoEm ? `Atualizada às ${hhmm(gcal.atualizadoEm)}` : "";
 
   return (
@@ -908,9 +901,28 @@ function AbaAgenda({ atendimentos, eventos, gcal, onConectar, onAtualizar, onEdi
         })}
       </div>
 
+      <ListaDoDia diaSel={diaSel} atendimentos={atendimentos} eventos={eventos} gcal={gcal} onEditar={onEditar} onLancar={onLancar} onRegistrarEvento={onRegistrarEvento} onIgnorarEvento={onIgnorarEvento} />
+    </div>
+  );
+}
+
+
+// Clientes da agenda + atendimentos registrados de um dia (usado no Dia e no Mês)
+function ListaDoDia({ diaSel, atendimentos, eventos, gcal, onEditar, onLancar, onRegistrarEvento, onIgnorarEvento, onDataMudou }) {
+  const hj = today();
+  const evDia = eventos.filter(e => e.data === diaSel).sort((a, b) => a.hora.localeCompare(b.hora));
+  const linhas = evDia.map(ev => ({ ev, reg: registroDoEvento(ev, atendimentos) }));
+  const ligados = new Set(linhas.flatMap(l => l.reg ? l.reg.itens.map(a => a.id) : []));
+  const foraAgenda = atendimentos.filter(a => a.data === diaSel && !ligados.has(a.id));
+  const recebido = atendimentos.filter(a => a.data === diaSel).reduce((x, a) => x + a.valor, 0);
+  const aReceber = linhas.filter(l => !l.reg).reduce((x, l) => x + (l.ev.semServico ? 0 : Math.max(0, l.ev.valor - l.ev.sinal)), 0);
+  const isFuturo = diaSel > hj;
+  const editar = (a) => onEditar(a, { comData:true, comServico:true, onSalvo: onDataMudou });
+  return (
+    <>
       <div style={{ display:"flex", justifyContent:"space-between", alignItems:"baseline", gap:8, flexWrap:"wrap" }}>
         <b style={{ font:"700 16px var(--font-display)" }}>{diaSel === hj ? "Hoje" : diaLabel(diaSel)}{evDia.length > 0 ? ` · ${evDia.length} cliente${evDia.length > 1 ? "s" : ""}` : ""}</b>
-        {(recebido > 0 || aReceber > 0) && <span style={{ fontSize:13, color:"var(--text-3)" }}>{fmtV(recebido)} recebido{aReceber > 0 ? ` · ${fmtV(aReceber)} a receber` : ""}</span>}
+        {(recebido > 0 || aReceber > 0) && <span style={{ fontSize:13, color:"var(--text-3)" }}>{recebido > 0 ? `${fmtV(recebido)} recebido` : ""}{recebido > 0 && aReceber > 0 ? " · " : ""}{aReceber > 0 ? `${fmtV(aReceber)} ${isFuturo ? "previsto" : "a receber"}` : ""}</span>}
       </div>
 
       {foraAgenda.some(a => !a.cliente) && linhas.some(l => !l.reg) && (
@@ -921,17 +933,17 @@ function AbaAgenda({ atendimentos, eventos, gcal, onConectar, onAtualizar, onEdi
         {linhas.length === 0 && foraAgenda.length === 0 && (
           <p style={{ padding:"16px", color:"var(--text-3)", fontSize:14 }}>{gcal.status === "ok" ? "Nenhuma cliente marcada neste dia." : "Nenhum atendimento neste dia."}</p>
         )}
-        {linhas.map(({ ev, reg }) => <LinhaEvento key={ev.id} ev={ev} reg={reg} podeRegistrar={ev.data <= hj} onRegistrar={onRegistrarEvento} onIgnorar={onIgnorarEvento} onAbrir={(a) => onEditar(a, { comData:true, comServico:true })} />)}
+        {linhas.map(({ ev, reg }) => <LinhaEvento key={ev.id} ev={ev} reg={reg} podeRegistrar={ev.data <= hj} onRegistrar={onRegistrarEvento} onIgnorar={onIgnorarEvento} onAbrir={editar} />)}
         {foraAgenda.length > 0 && linhas.length > 0 && <div className="card-h" style={{ borderTop:"1px solid var(--border)" }}><h3 style={{ fontSize:14 }}>Registrados fora da agenda</h3></div>}
-        {foraAgenda.map(a => <LinhaAtendimento key={a.id} a={a} onClick={() => onEditar(a, { comData:true, comServico:true })} />)}
+        {foraAgenda.map(a => <LinhaAtendimento key={a.id} a={a} onClick={() => editar(a)} />)}
       </section>
 
       {!isFuturo && <button className="btn btn-soft btn-block" onClick={() => onLancar(diaSel)}><Icon n="plus" />{linhas.length ? "Registrar fora da agenda" : diaSel === hj ? "Registrar atendimento" : "Lançar atendimento neste dia"}</button>}
-    </div>
+    </>
   );
 }
 
-function AgendaMes({ atendimentos, onEditar, onLancar, seg, onAjustes }) {
+function AgendaMes({ atendimentos, eventos, gcal, onConectar, onAtualizar, onEditar, onLancar, onRegistrarEvento, onIgnorarEvento, seg }) {
   const [mesAtual, setMesAtual] = useState(() => today().slice(0, 7));
   const [diaSel, setDiaSel] = useState(today);
   const hj = today();
@@ -940,17 +952,22 @@ function AgendaMes({ atendimentos, onEditar, onLancar, seg, onAjustes }) {
   const primeiroDia = new Date(ano, mes - 1, 1).getDay();
   const diasNoMes = new Date(ano, mes, 0).getDate();
 
-  const porDia = {};
-  atendimentos.forEach(a => { if (a.data.startsWith(mesAtual)) porDia[a.data] = (porDia[a.data] || 0) + a.valor; });
-  const maxDia = Math.max(1, ...Object.values(porDia));
-  const totalMes = Object.values(porDia).reduce((s, v) => s + v, 0);
+  // Recebido (registrado) por dia
+  const real = {};
+  atendimentos.forEach(a => { if (a.data.startsWith(mesAtual)) real[a.data] = (real[a.data] || 0) + a.valor; });
+  // Previsto pela agenda (hoje em diante, ainda não registrado)
+  const prev = {}, qtdEv = {};
+  eventos.forEach(e => {
+    if (!e.data.startsWith(mesAtual)) return;
+    qtdEv[e.data] = (qtdEv[e.data] || 0) + 1;
+    if (e.data >= hj && !registroDoEvento(e, atendimentos)) prev[e.data] = (prev[e.data] || 0) + (e.semServico ? e.sinal : e.valor);
+  });
+  const diasDoMes = Array.from({ length: diasNoMes }, (_, i) => `${mesAtual}-${String(i + 1).padStart(2, "0")}`);
+  const totalDia = (d) => (real[d] || 0) + (prev[d] || 0);
+  const maxDia = Math.max(1, ...diasDoMes.map(totalDia));
+  const totalReal = Object.values(real).reduce((s, v) => s + v, 0);
+  const totalPrev = Object.values(prev).reduce((s, v) => s + v, 0);
   const qtdMes = atendimentos.filter(a => a.data.startsWith(mesAtual)).length;
-
-  const atendDiaSel = atendimentos.filter(a => a.data === diaSel);
-  const totalDiaSel = atendDiaSel.reduce((s, a) => s + a.valor, 0);
-  const pagDia = {};
-  atendDiaSel.forEach(a => { const f = a.formaPagamento || "—"; pagDia[f] = (pagDia[f] || 0) + a.valor; });
-  const isFuturo = diaSel > hj;
 
   function navMes(delta) {
     const d = new Date(ano, mes - 1 + delta, 1);
@@ -959,18 +976,20 @@ function AgendaMes({ atendimentos, onEditar, onLancar, seg, onAjustes }) {
     setDiaSel(v === hj.slice(0, 7) ? hj : v + "-01");
   }
   function irHoje() { setMesAtual(hj.slice(0, 7)); setDiaSel(hj); }
+  const aoMudarData = (m) => { if (m && m.data && m.data !== diaSel) { setDiaSel(m.data); setMesAtual(m.data.slice(0, 7)); } };
 
   return (
     <div className="page">
       <header className="page-head">
         <div className="ph-main">
           <h1>{MESES[mes - 1]} {ano}</h1>
-          <small>{fmtCompact(totalMes)} em {qtdMes} atendimento{qtdMes === 1 ? "" : "s"}</small>
+          <small>{fmtCompact(totalReal)} em {qtdMes} atendimento{qtdMes === 1 ? "" : "s"}{totalPrev > 0 ? ` · ${fmtCompact(totalPrev)} previstos` : ""}</small>
         </div>
         <button className="icon-btn" onClick={() => navMes(-1)} aria-label="Mês anterior"><Icon n="back" /></button>
         <button className="icon-btn" onClick={() => navMes(1)} aria-label="Próximo mês"><Icon n="chev" /></button>
       </header>
       {seg}
+      <AvisoAgenda gcal={gcal} onConectar={onConectar} onAtualizar={onAtualizar} compacto />
 
       {diaSel !== hj && <button className="btn btn-ghost btn-sm" style={{ alignSelf:"flex-start", marginTop:-8 }} onClick={irHoje}><Icon n="cal" className="i i-sm" />Voltar para hoje</button>}
 
@@ -978,43 +997,26 @@ function AgendaMes({ atendimentos, onEditar, onLancar, seg, onAjustes }) {
         <div className="month">
           {DIAS_LETRA.map((d, i) => <span key={i} className="wd">{d}</span>)}
           {Array.from({ length: primeiroDia }).map((_, i) => <span key={"e" + i} />)}
-          {Array.from({ length: diasNoMes }, (_, i) => {
-            const dia = i + 1;
-            const dStr = `${ano}-${String(mes).padStart(2, "0")}-${String(dia).padStart(2, "0")}`;
-            const total = porDia[dStr] || 0;
+          {diasDoMes.map((dStr, i) => {
+            const total = totalDia(dStr);
+            const soPrevisto = !real[dStr] && prev[dStr] > 0;
             const r = total / maxDia;
-            const nivel = total > 0 ? (r < .34 ? " l1" : r < .67 ? " l2" : " l3") : "";
-            const cls = "d" + (dStr === diaSel ? " on" : nivel) + (dStr === hj ? " today" : "") + (dStr > hj ? " fut" : "");
+            const nivel = total > 0 && !soPrevisto ? (r < .34 ? " l1" : r < .67 ? " l2" : " l3") : "";
+            const cls = "d" + (dStr === diaSel ? " on" : nivel + (soPrevisto ? " prev" : "")) + (dStr === hj ? " today" : "") + (dStr > hj && !qtdEv[dStr] ? " fut" : "");
             return (
-              <button key={dia} className={cls} onClick={() => setDiaSel(dStr)} aria-pressed={dStr === diaSel} aria-label={`${diaLabel(dStr)}${total ? ", " + fmtV(total) : ""}`}>
-                {dia}{total > 0 && <small>{fmtK(total)}</small>}
+              <button key={dStr} className={cls} onClick={() => setDiaSel(dStr)} aria-pressed={dStr === diaSel} aria-label={`${diaLabel(dStr)}${real[dStr] ? ", recebido " + fmtV(real[dStr]) : ""}${prev[dStr] ? ", previsto " + fmtV(prev[dStr]) : ""}`}>
+                {i + 1}{total > 0 ? <small>{fmtK(total)}</small> : qtdEv[dStr] ? <small>{qtdEv[dStr]} cl.</small> : null}
               </button>
             );
           })}
         </div>
+        <div style={{ display:"flex", gap:14, flexWrap:"wrap", padding:"12px 4px 2px", fontSize:12, color:"var(--text-2)" }}>
+          <span style={{ display:"flex", gap:6, alignItems:"center" }}><i style={{ width:12, height:12, borderRadius:4, background:"color-mix(in srgb, var(--primary) 26%, transparent)" }} />Recebido</span>
+          <span style={{ display:"flex", gap:6, alignItems:"center" }}><i style={{ width:12, height:12, borderRadius:4, border:"1.5px dashed var(--primary)" }} />Previsto pela agenda</span>
+        </div>
       </section>
 
-      <section className="card" aria-label="Dia selecionado">
-        <div className="card-h">
-          <h3>{diaSel === hj ? "Hoje, " + diaCurto(diaSel) : diaLabel(diaSel)}</h3>
-          {atendDiaSel.length > 0 && <Money v={totalDiaSel} cents={false} style={{ fontSize:18 }} />}
-        </div>
-        {atendDiaSel.length > 0 && (
-          <div style={{ display:"flex", gap:6, flexWrap:"wrap", padding:"0 16px 10px" }}>
-            {Object.entries(pagDia).map(([f, v]) => (
-              <span key={f} className="badge b-neutral"><i style={{ width:8, height:8, borderRadius:2, background:pagInfo(f).cor, display:"inline-block" }} />{f} {fmtV(v)}</span>
-            ))}
-          </div>
-        )}
-        {atendDiaSel.length === 0
-          ? <p style={{ padding:"4px 16px 8px", color:"var(--text-3)", fontSize:14 }}>{isFuturo ? "Dia que ainda não chegou." : "Nenhum atendimento neste dia."}</p>
-          : atendDiaSel.map(a => <LinhaAtendimento key={a.id} a={a} onClick={() => onEditar(a, { comData:true, comServico:true, onSalvo: (m) => { if (m.data && m.data !== diaSel) { setDiaSel(m.data); setMesAtual(m.data.slice(0, 7)); } } })} />)}
-        {!isFuturo && (
-          <div className="card-b" style={{ paddingTop:10 }}>
-            <button className="btn btn-soft btn-block" onClick={() => onLancar(diaSel)}><Icon n="plus" />{diaSel === hj ? "Registrar atendimento hoje" : "Lançar atendimento neste dia"}</button>
-          </div>
-        )}
-      </section>
+      <ListaDoDia diaSel={diaSel} atendimentos={atendimentos} eventos={eventos} gcal={gcal} onEditar={onEditar} onLancar={onLancar} onRegistrarEvento={onRegistrarEvento} onIgnorarEvento={onIgnorarEvento} onDataMudou={aoMudarData} />
     </div>
   );
 }
