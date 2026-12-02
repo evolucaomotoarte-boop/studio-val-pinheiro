@@ -332,6 +332,34 @@ async function buscarEventosGoogle(token, agendaId) {
   const j = await r.json();
   return (j.items || []).filter(ev => ev.status !== "cancelled");
 }
+// Conexão permanente: a função do Netlify lê o "endereço secreto no formato iCal" (não expira)
+const ICS_PREFIXO = "https://calendar.google.com/calendar/ical/";
+const icsValido = (u) => { const t = String(u || "").trim(); return t.startsWith(ICS_PREFIXO) && /\.ics(\?.*)?$/.test(t); };
+async function buscarEventosPermanente(icsUrl) {
+  const u = window.firebase && window.firebase.auth && window.firebase.auth().currentUser;
+  if (!u) { const e = new Error("login"); e.codigo = "login"; throw e; }
+  const idToken = await u.getIdToken();
+  const [ini, fim] = janelaAgenda();
+  const r = await fetch("/api/agenda", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${idToken}` },
+    body: JSON.stringify({ icsUrl, de: new Date(ini + "T00:00:00").toISOString(), ate: new Date(fim + "T23:59:59").toISOString() }),
+  });
+  let j = null;
+  try { j = await r.json(); } catch {}
+  if (!r.ok || !j || !Array.isArray(j.items)) { const e = new Error("agenda"); e.codigo = (j && j.erro) || (r.ok ? "servico" : "http" + r.status); throw e; }
+  return j.items;
+}
+function mensagemErroPermanente(codigo) {
+  return {
+    "endereco-invalido": "Esse não é o endereço secreto da agenda. Copie o \"Endereço secreto no formato iCal\" nas configurações do Google Agenda.",
+    "nao-encontrada": "O Google não encontrou essa agenda. O endereço secreto pode ter sido redefinido: copie o novo em Ajustes.",
+    "sem-permissao": "Esta conta não tem permissão para ler a agenda pelo app.",
+    "login": "Entre de novo no app com sua conta Google.",
+    "servico": "A leitura da agenda está sendo publicada. Tente de novo em alguns minutos.",
+  }[codigo] || "Não deu para ler a agenda agora. Verifique a internet e tente de novo.";
+}
+
 function mensagemErroAgenda(e, agendaId) {
   if (e.status === 404) return `Não encontrei a agenda ${agendaId}. Confira se ela foi compartilhada com esta conta.`;
   if (e.status === 403) return /not been used|disabled/i.test(e.detalhe || "") ? "A leitura de agenda ainda não foi ativada no projeto do Google." : "O Google recusou o acesso a esta agenda. Confira o compartilhamento.";
@@ -746,7 +774,7 @@ function AvisoAgenda({ gcal, onConectar, onAtualizar, compacto }) {
   if (gcal.status === "conectando") return <div className="banner bn-info" style={{ alignItems:"center" }}><span className="spin" /><span>Conectando à agenda… confirme na janela do Google.</span></div>;
   if (gcal.status === "expirado") return (
     <div className="banner bn-info" style={{ alignItems:"center" }}>
-      <Icon n="refresh" /><span style={{ flex:1 }}>Por segurança, o Google pede confirmação a cada hora.</span>
+      <Icon n="refresh" /><span style={{ flex:1 }}>O Google pede confirmação a cada hora. Para não pedir mais, use a conexão permanente em Ajustes → Google Agenda.</span>
       <button className="btn btn-sm btn-primary" onClick={onConectar}>Atualizar</button>
     </div>
   );
@@ -1370,12 +1398,15 @@ function AbaRelatorios({ atendimentos, onRegistrar, onAjustes }) {
 // ══════════════════════════════════════════════════════════════════════════════
 // ABA AJUSTES
 // ══════════════════════════════════════════════════════════════════════════════
-function AbaAjustes({ servicos, salvarServicos, atendimentos, salvarAtendimentos, onLogout, usuario, syncStatus, ultimoBackup, tema, setTema, onEditar, subInicial, onVoltarInicio, gcal, agendaId, meta, onSalvarConfig, onConectarAgenda, onDesconectarAgenda, ignorar }) {
+function AbaAjustes({ servicos, salvarServicos, atendimentos, salvarAtendimentos, onLogout, usuario, syncStatus, ultimoBackup, tema, setTema, onEditar, subInicial, onVoltarInicio, gcal, agendaId, meta, onSalvarConfig, onConectarAgenda, onDesconectarAgenda, ignorar, icsUrl }) {
   const { toast, confirmar } = useUI();
   const [sub, setSub] = useState(subInicial || null);
   const [agendaLocal, setAgendaLocal] = useState(agendaId);
   const [metaLocal, setMetaLocal] = useState(meta ? String(meta) : "");
   const [novoIgnorar, setNovoIgnorar] = useState("");
+  const [icsLocal, setIcsLocal] = useState("");
+  const [icsErro, setIcsErro] = useState("");
+  const [trocarIcs, setTrocarIcs] = useState(false);
   const [editId, setEditId] = useState(null);
   const [editPreco, setEditPreco] = useState("");
   const [busca, setBusca] = useState("");
@@ -1546,7 +1577,14 @@ function AbaAjustes({ servicos, salvarServicos, atendimentos, salvarAtendimentos
 
   // ── Google Agenda ──
   if (sub === "agenda") {
-    const statusTxt = { ok: "Conectada", conectando: "Conectando…", expirado: "Precisa atualizar (a cada hora)", erro: "Com problema", desconectado: "Não conectada" }[gcal.status];
+    const statusTxt = icsUrl
+      ? ({ ok: "Conexão permanente ativa", erro: "Com problema" }[gcal.status] || "Conexão permanente")
+      : { ok: "Conectada (pede confirmação a cada hora)", conectando: "Conectando…", expirado: "Precisa atualizar (a cada hora)", erro: "Com problema", desconectado: "Não conectada" }[gcal.status];
+    const salvarIcs = () => {
+      if (!icsValido(icsLocal)) { setIcsErro("Cole o endereço que começa com https://calendar.google.com/calendar/ical/ e termina com .ics"); return; }
+      onSalvarConfig({ icsUrl: icsLocal.trim() }); setIcsLocal(""); setIcsErro(""); setTrocarIcs(false);
+      toast("Conexão permanente salva. Lendo a agenda…");
+    };
     const exemplos = PALAVRAS_SERVICO.map(r => ({ palavra: r.exemplo, sv: servicos.find(x => x.id === r.id) })).filter(x => x.sv);
     return (
       <div className="page">
@@ -1555,6 +1593,41 @@ function AbaAjustes({ servicos, salvarServicos, atendimentos, salvarAtendimentos
           <div className="setting"><div className={"ic-box " + (gcal.status === "ok" ? "ic-ok" : gcal.status === "erro" ? "ic-err" : "ic-pri")}><Icon n="cal" /></div><div className="s-main"><b>{statusTxt}</b><small>{gcal.atualizadoEm ? `Lida às ${hhmm(gcal.atualizadoEm)}` : "Só leitura: o app nunca cria nem apaga eventos"}</small></div></div>
         </section>
         {gcal.status === "erro" && <div className="banner bn-err"><Icon n="alert" /><span>{gcal.erro}</span></div>}
+
+        <section className="card" aria-label="Conexão permanente">
+          <div className="card-h"><h3>Conexão permanente</h3>{icsUrl ? <span className="badge b-ok">Ativa</span> : <span className="badge b-pri">Recomendado</span>}</div>
+          {icsUrl && !trocarIcs ? (
+            <div className="card-b" style={{ display:"grid", gap:10 }}>
+              <p style={{ fontSize:14, color:"var(--text-2)" }}>A agenda é lida pelo endereço secreto. Não pede mais confirmação do Google.</p>
+              <div style={{ display:"flex", gap:8 }}>
+                <button className="btn btn-secondary" style={{ flex:1 }} onClick={() => setTrocarIcs(true)}>Trocar endereço</button>
+                <button className="btn btn-danger-soft" onClick={async () => { if (await confirmar({ titulo: "Remover a conexão permanente?", texto: "A agenda volta a pedir confirmação do Google a cada hora.", ok: "Remover", perigo: true, icone: "cal" })) { onSalvarConfig({ icsUrl: "" }); toast("Conexão permanente removida"); } }}>Remover</button>
+              </div>
+            </div>
+          ) : (
+            <div className="card-b" style={{ display:"grid", gap:12 }}>
+              <p style={{ fontSize:14, color:"var(--text-2)" }}>Faça uma vez e a agenda nunca mais pede confirmação:</p>
+              <ol style={{ paddingLeft:20, display:"grid", gap:6, fontSize:14, color:"var(--text)" }}>
+                <li>No navegador, abra <b>calendar.google.com</b> com a conta da agenda (<b>{agendaId}</b>). No iPhone, use "versão para computador".</li>
+                <li>Engrenagem → <b>Configurações</b> → em "Configurações das minhas agendas", toque na agenda das clientes.</li>
+                <li>Role até <b>Integrar agenda</b> e copie o <b>Endereço secreto no formato iCal</b>.</li>
+                <li>Cole aqui embaixo e toque em Salvar.</li>
+              </ol>
+              <div className="field">
+                <label htmlFor="cfg-ics">Endereço secreto no formato iCal</label>
+                <input id="cfg-ics" className={"input" + (icsErro ? " error" : "")} value={icsLocal} onChange={e => { setIcsLocal(e.target.value); setIcsErro(""); }} placeholder="https://calendar.google.com/calendar/ical/…/basic.ics" inputMode="url" autoCapitalize="off" autoComplete="off" spellCheck={false} />
+                {icsErro ? <span className="help err"><Icon n="alert" className="i i-sm" />{icsErro}</span> : <span className="help"><Icon n="shield" className="i i-sm" />Não compartilhe esse endereço com ninguém. Se precisar, dá para redefinir no mesmo lugar do Google Agenda.</span>}
+              </div>
+              <div style={{ display:"flex", gap:8 }}>
+                {trocarIcs && <button className="btn btn-ghost" onClick={() => { setTrocarIcs(false); setIcsLocal(""); setIcsErro(""); }}>Cancelar</button>}
+                <button className="btn btn-primary" style={{ flex:1 }} disabled={!icsLocal.trim() || !usuario} onClick={salvarIcs}><Icon n="check" />Salvar e ler a agenda</button>
+              </div>
+            </div>
+          )}
+        </section>
+
+        {!icsUrl && <>
+        <div style={{ font:"700 13px var(--font-body)", color:"var(--text-3)", marginTop:4 }}>OU CONEXÃO TEMPORÁRIA (PEDE CONFIRMAÇÃO A CADA HORA)</div>
         <div className="field">
           <label htmlFor="cfg-agenda">Agenda lida pelo app</label>
           <input id="cfg-agenda" className="input" value={agendaLocal} onChange={e => setAgendaLocal(e.target.value.trim())} inputMode="email" autoCapitalize="off" autoComplete="off" />
@@ -1567,6 +1640,7 @@ function AbaAjustes({ servicos, salvarServicos, atendimentos, salvarAtendimentos
               <button className="btn btn-primary btn-block" onClick={onConectarAgenda}><Icon n="refresh" />Atualizar conexão</button>
               <button className="btn btn-danger-soft btn-block" onClick={async () => { if (await confirmar({ titulo: "Desconectar a agenda?", texto: "Os atendimentos registrados continuam salvos. Só deixa de mostrar as clientes da agenda.", ok: "Desconectar", perigo: true, icone: "cal" })) onDesconectarAgenda(); }}>Desconectar</button>
             </>}
+        </>}
         <section className="card" aria-label="Não são clientes">
           <div className="card-h"><h3>Não são clientes</h3></div>
           <p style={{ padding:"0 16px 10px", fontSize:14, color:"var(--text-2)" }}>Eventos com estas palavras no título ficam fora da agenda de clientes e da previsão.</p>
@@ -1708,7 +1782,9 @@ export default function App() {
   const [agendaId, setAgendaId] = useState(() => lerLS("vp_agenda_id") || AGENDA_PADRAO);
   const [meta, setMeta] = useState(() => Number(lerLS("vp_meta")) || 0);
   const [ignorar, setIgnorar] = useState(() => { try { const v = JSON.parse(lerLS("vp_ignorar") || "null"); return Array.isArray(v) ? v : IGNORAR_PADRAO; } catch { return IGNORAR_PADRAO; } });
-  const [gcal, setGcal] = useState(() => ({ status: lerTokenAgenda() ? "ok" : agendaFoiConectada() ? "expirado" : "desconectado", eventos: [], atualizadoEm: null, erro: "", carregando: false }));
+  const [icsUrl, setIcsUrl] = useState(() => lerLS("vp_ics") || "");
+  const icsRef = useRef(icsUrl);
+  const [gcal, setGcal] = useState(() => ({ status: (lerLS("vp_ics") || lerTokenAgenda()) ? "ok" : agendaFoiConectada() ? "expirado" : "desconectado", eventos: [], atualizadoEm: null, erro: "", carregando: false }));
   const agendaIdRef = useRef(agendaId);
   useEffect(() => { agendaIdRef.current = agendaId; }, [agendaId]);
   const [edicao, setEdicao] = useState(null);         // { a, comData, comServico, onSalvo }
@@ -1849,6 +1925,11 @@ export default function App() {
           if (typeof c.meta === "number") { setMeta(c.meta); try { localStorage.setItem("vp_meta", String(c.meta)); } catch {} }
           if (c.agendaId) { setAgendaId(c.agendaId); agendaIdRef.current = c.agendaId; try { localStorage.setItem("vp_agenda_id", c.agendaId); } catch {} }
           if (Array.isArray(c.ignorar)) { setIgnorar(c.ignorar); try { localStorage.setItem("vp_ignorar", JSON.stringify(c.ignorar)); } catch {} }
+          if (typeof c.icsUrl === "string" && c.icsUrl !== icsRef.current) {
+            setIcsUrl(c.icsUrl); icsRef.current = c.icsUrl;
+            try { localStorage.setItem("vp_ics", c.icsUrl); } catch {}
+            setTimeout(() => carregarEventos(), 0);
+          }
         }
       } catch {}
       if (listaNuvem) {
@@ -1947,7 +2028,14 @@ export default function App() {
 
   // ── Configurações (meta e agenda), salvas no celular e na nuvem ──
   function salvarConfig(parcial) {
-    const nova = { meta, agendaId, ignorar, ...parcial };
+    const nova = { meta, agendaId, ignorar, icsUrl, ...parcial };
+    if ("icsUrl" in parcial) {
+      nova.icsUrl = String(nova.icsUrl || "").trim();
+      setIcsUrl(nova.icsUrl); icsRef.current = nova.icsUrl;
+      try { nova.icsUrl ? localStorage.setItem("vp_ics", nova.icsUrl) : localStorage.removeItem("vp_ics"); } catch {}
+      setGcal(g => ({ ...g, eventos: nova.icsUrl ? g.eventos : g.eventos, status: nova.icsUrl ? "ok" : (lerTokenAgenda() ? "ok" : agendaFoiConectada() ? "expirado" : "desconectado"), erro: "" }));
+      setTimeout(() => carregarEventos(), 0);
+    }
     if ("ignorar" in parcial) {
       nova.ignorar = [...new Set(nova.ignorar.map(w => String(w).trim()).filter(Boolean))];
       setIgnorar(nova.ignorar); try { localStorage.setItem("vp_ignorar", JSON.stringify(nova.ignorar)); } catch {}
@@ -1960,12 +2048,24 @@ export default function App() {
       setTimeout(() => carregarEventos(), 0);
     }
     const u = usuarioRef.current;
-    if (u && dbRef.current) dbRef.current.collection("usuarios").doc(u.uid).collection("dados").doc("config").set({ meta: nova.meta, agendaId: nova.agendaId, ignorar: nova.ignorar }).catch(() => {});
+    if (u && dbRef.current) dbRef.current.collection("usuarios").doc(u.uid).collection("dados").doc("config").set({ meta: nova.meta, agendaId: nova.agendaId, ignorar: nova.ignorar, icsUrl: nova.icsUrl || "" }).catch(() => {});
   }
 
   // ── Google Agenda (somente leitura) ──
   const carregandoAgenda = useRef(false);
   const carregarEventos = useCallback(async () => {
+    if (icsRef.current) {
+      if (carregandoAgenda.current) return;
+      carregandoAgenda.current = true;
+      setGcal(g => ({ ...g, carregando: true }));
+      try {
+        const eventos = await buscarEventosPermanente(icsRef.current);
+        setGcal({ status: "ok", eventos, atualizadoEm: Date.now(), erro: "", carregando: false });
+      } catch (e) {
+        setGcal(g => ({ ...g, status: "erro", erro: mensagemErroPermanente(e.codigo), carregando: false }));
+      } finally { carregandoAgenda.current = false; }
+      return;
+    }
     const token = lerTokenAgenda();
     if (!token) { setGcal(g => ({ ...g, status: agendaFoiConectada() ? "expirado" : "desconectado", carregando: false })); return; }
     if (carregandoAgenda.current) return;
@@ -2102,7 +2202,7 @@ export default function App() {
         {aba === "agenda" && <AbaAgenda atendimentos={atendimentos} eventos={eventos} gcal={gcal} onConectar={conectarAgenda} onAtualizar={carregarEventos} onEditar={abrirEdicao} onLancar={(data) => setRegistrar({ data })} onRegistrarEvento={registrarEvento} onAjustes={() => abrirAjustes()} onIgnorarEvento={ignorarEvento} />}
         {aba === "previsao" && <AbaPrevisao atendimentos={atendimentos} eventos={eventos} gcal={gcal} meta={meta} onConectar={conectarAgenda} onAtualizar={carregarEventos} onRegistrarEvento={registrarEvento} onAjustes={() => abrirAjustes()} onMeta={() => abrirAjustes("meta")} onIgnorarEvento={ignorarEvento} />}
         {aba === "relatorios" && <AbaRelatorios atendimentos={atendimentos} onRegistrar={() => setRegistrar({ data: today() })} onAjustes={() => abrirAjustes()} />}
-        {aba === "ajustes" && <AbaAjustes key={ajustesSub || "main"} servicos={servicos} salvarServicos={salvarServicos} atendimentos={atendimentos} salvarAtendimentos={salvarAtendimentos} onLogout={logout} usuario={usuario} syncStatus={syncStatus} ultimoBackup={ultimoBackup} tema={tema} setTema={setTema} onEditar={abrirEdicao} subInicial={ajustesSub} onVoltarInicio={() => irPara(ajustesSub === "meta" ? "previsao" : "inicio")} gcal={gcal} agendaId={agendaId} meta={meta} onSalvarConfig={salvarConfig} onConectarAgenda={conectarAgenda} onDesconectarAgenda={desconectarAgenda} ignorar={ignorar} />}
+        {aba === "ajustes" && <AbaAjustes key={ajustesSub || "main"} servicos={servicos} salvarServicos={salvarServicos} atendimentos={atendimentos} salvarAtendimentos={salvarAtendimentos} onLogout={logout} usuario={usuario} syncStatus={syncStatus} ultimoBackup={ultimoBackup} tema={tema} setTema={setTema} onEditar={abrirEdicao} subInicial={ajustesSub} onVoltarInicio={() => irPara(ajustesSub === "meta" ? "previsao" : "inicio")} gcal={gcal} agendaId={agendaId} meta={meta} onSalvarConfig={salvarConfig} onConectarAgenda={conectarAgenda} onDesconectarAgenda={desconectarAgenda} ignorar={ignorar} icsUrl={icsUrl} />}
       </main>
 
       <nav className="tabbar" aria-label="Menu">

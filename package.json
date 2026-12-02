@@ -8,6 +8,8 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "jose": "^6.2.19",
+    "node-ical": "^0.27.7",
     "react": "^18.3.1",
     "react-dom": "^18.3.1"
   },
