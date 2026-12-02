@@ -208,12 +208,19 @@ const PALAVRAS_SERVICO = [
   { chaves:["remocao","rem"], id:"rem_esm", alo:"rem_alo", exemplo:"remoção" },
 ];
 const PALAVRAS_SINAL = ["pg","pago","paga","pagou","sinal"];
+const PALAVRAS_GRATIS = ["gratis","gratuito","gratuita","cortesia"];
+// Quando o título tem mais de um serviço, vale só o principal (nunca soma).
+// Única exceção: "mão e pé" (esmaltação nas mãos e nos pés).
+const PRIORIDADE_SERVICO = ["alo_sem","alo_com","man_30","man_pos_sem","man_pos_com","rem_alo","bdg_sem","bdg_com","bli_sem","bli_com","emg_mao","emg_pe","cut_mao","cut_pe","dec_fra","dec_par","poc_cro","rem_esm"];
 
 // "Tainara pé 30 pg" → { nome:"Tainara", ids:["emg_pe"], sinal:30 }
 function lerTituloEvento(titulo) {
   const palavras = String(titulo || "").trim().split(/\s+/).filter(Boolean);
   const toks = palavras.map(p => semAcento(p).replace(/[^a-z0-9.,]/g, ""));
-  const temCom = toks.some(t => t === "com" || t === "c" || t === "esm" || t.startsWith("esmalt"));
+  // "mão"/"pé" junto de banho, bli ou alo quer dizer que tem esmaltação em gel → versão COM
+  const temMaoPe = toks.some(t => ["mao","maos","pe","pes","pezinho"].includes(t));
+  const temCom = temMaoPe || toks.some(t => t === "com" || t === "c" || t === "esm" || t.startsWith("esmalt"));
+  let gratis = false;
   const ids = [];
   const usados = new Set();
   let sinal = 0;
@@ -229,6 +236,7 @@ function lerTituloEvento(titulo) {
       else if (PALAVRAS_SINAL.includes(prox)) { sinal += n; usados.add(i + 1); }
       continue;
     }
+    if (PALAVRAS_GRATIS.includes(t)) { gratis = true; fimNome = Math.min(fimNome, i); continue; }
     if (t === "sinal" && /^\d/.test(prox)) { sinal += parseFloat(prox.replace(",", ".")); usados.add(i + 1); fimNome = Math.min(fimNome, i); continue; }
     const regra = PALAVRAS_SERVICO.find(r => r.chaves.includes(t));
     if (regra) {
@@ -246,16 +254,23 @@ function lerTituloEvento(titulo) {
   if (ids.some(x => x.startsWith("man_"))) {
     for (const alo of ["alo_sem", "alo_com"]) { const k = ids.indexOf(alo); if (k >= 0) ids.splice(k, 1); }
   }
+  // Nunca soma: fica só o serviço principal (exceto "mão e pé")
+  if (ids.length > 1) {
+    const ordem = (x) => { const k = PRIORIDADE_SERVICO.indexOf(x); return k < 0 ? 99 : k; };
+    const principal = [...ids].sort((a, b) => ordem(a) - ordem(b))[0];
+    const maoEPe = (principal === "emg_mao" || principal === "emg_pe") && ids.includes("emg_mao") && ids.includes("emg_pe");
+    ids.splice(0, ids.length, ...(maoEPe ? ["emg_mao", "emg_pe"] : [principal]));
+  }
   let nome = palavras.slice(0, fimNome).join(" ").replace(/[-–:,;/]+$/, "").trim();
   if (!nome) {
     // Título começa com sinal ou serviço ("Sinal 20 Bia mão"): usa as palavras que sobraram
-    const ignorar = new Set(["e","sem","com","de","da","do","+","-",...PALAVRAS_SINAL]);
+    const ignorar = new Set(["e","sem","com","de","da","do","+","-",...PALAVRAS_SINAL,...PALAVRAS_GRATIS]);
     nome = palavras.filter((p, i) => {
       const t = toks[i];
       return t && !usados.has(i) && !ignorar.has(t) && !/^\d/.test(t) && !PALAVRAS_SERVICO.some(r => r.chaves.includes(t));
     }).join(" ") || palavras.join(" ");
   }
-  return { nome, ids, sinal };
+  return { nome, ids, sinal, gratis };
 }
 
 // Evento do Google → item da agenda do app
@@ -268,9 +283,9 @@ function eventoParaItem(ev, servicos) {
   return {
     id: ev.id, titulo: ev.summary || "(sem título)",
     data: isoLocal(d), hora: `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`,
-    nome: p.nome, servicos: svs, sinal: p.sinal,
-    valor: svs.reduce((x, sv) => x + (Number(sv.preco) || 0), 0),
-    semServico: svs.length === 0,
+    nome: p.nome, servicos: svs, sinal: p.gratis ? 0 : p.sinal, gratis: p.gratis,
+    valor: p.gratis ? 0 : svs.reduce((x, sv) => x + (Number(sv.preco) || 0), 0),
+    semServico: !p.gratis && svs.length === 0,
   };
 }
 // Atendimentos já registrados para um evento (pelo vínculo ou pelo nome da cliente no mesmo dia)
@@ -702,14 +717,15 @@ function LinhaEvento({ ev, reg, podeRegistrar, onRegistrar, onAbrir, onIgnorar }
         <small>
           {reg ? <><span className="badge b-ok"><Icon n="check" className="i i-sm" />Registrado</span>{fmtV(reg.total)}</>
             : <>
-                {ev.semServico ? <span className="badge b-err">Sem serviço no título</span> : <span>{ev.servicos.map(x => x.nome).join(" + ")}</span>}
+                {ev.gratis && <span className="badge b-ok">Grátis</span>}
+                {ev.semServico ? <span className="badge b-err">Sem serviço no título</span> : <span>{ev.gratis ? (ev.servicos.length ? ev.servicos.map(x => x.nome).join(" + ") + " · não conta no faturamento" : "Não conta no faturamento") : ev.servicos.map(x => x.nome).join(" + ")}</span>}
                 {ev.semServico && onIgnorar && <button className="link" style={{ minHeight:32, fontSize:13 }} onClick={(e) => { e.stopPropagation(); onIgnorar(ev); }}>Não é cliente</button>}
                 {ev.sinal > 0 && <span className="badge b-warn">Sinal {fmtV(ev.sinal)}</span>}
               </>}
         </small>
       </div>
-      {pendente && !ev.semServico && <div className="r-val" style={{ fontSize:15 }}>{fmtV(ev.valor)}</div>}
-      {pendente && podeRegistrar && <button className="btn btn-soft btn-sm" onClick={() => onRegistrar(ev)}>Registrar</button>}
+      {pendente && !ev.semServico && !ev.gratis && <div className="r-val" style={{ fontSize:15 }}>{fmtV(ev.valor)}</div>}
+      {pendente && podeRegistrar && !ev.gratis && <button className="btn btn-soft btn-sm" onClick={() => onRegistrar(ev)}>Registrar</button>}
     </div>
   );
 }
@@ -1572,7 +1588,7 @@ function AbaAjustes({ servicos, salvarServicos, atendimentos, salvarAtendimentos
 
         <section className="card" aria-label="Como escrever na agenda">
           <div className="card-h"><h3>Como escrever na agenda</h3></div>
-          <p style={{ padding:"0 16px 8px", fontSize:14, color:"var(--text-2)" }}>Nome da cliente e o serviço no título, como "Tainara pé 30 pg".</p>
+          <p style={{ padding:"0 16px 8px", fontSize:14, color:"var(--text-2)" }}>Nome da cliente e o serviço no título, como "Tainara pé 30 pg". Com mais de um serviço, vale o principal: o app nunca soma (só "mão e pé").</p>
           {exemplos.map(x => (
             <div className="row" key={x.palavra} style={{ minHeight:52 }}>
               <span className="badge b-pri" style={{ minWidth:76, justifyContent:"center" }}>{x.palavra}</span>
@@ -1582,8 +1598,10 @@ function AbaAjustes({ servicos, salvarServicos, atendimentos, salvarAtendimentos
           ))}
           <div className="row" style={{ minHeight:52 }}><span className="badge b-warn" style={{ minWidth:76, justifyContent:"center" }}>30 pg</span><div className="r-main"><b style={{ fontWeight:500, fontSize:14 }}>Sinal de R$ 30 já pago</b></div></div>
           <div className="row" style={{ minHeight:52 }}><span className="badge b-neutral" style={{ minWidth:76, justifyContent:"center" }}>com</span><div className="r-main"><b style={{ fontWeight:500, fontSize:14 }}>Versão com esmaltação (banho com, bli com, alo com). Sem "com", o app usa o menor valor.</b></div></div>
+          <div className="row" style={{ minHeight:52 }}><span className="badge b-neutral" style={{ minWidth:76, justifyContent:"center" }}>mão bli</span><div className="r-main"><b style={{ fontWeight:500, fontSize:14 }}>Um serviço só: Blindagem COM esmaltação (vale para banho e alo)</b></div></div>
+          <div className="row" style={{ minHeight:52 }}><span className="badge b-ok" style={{ minWidth:76, justifyContent:"center" }}>grátis</span><div className="r-main"><b style={{ fontWeight:500, fontSize:14 }}>Aparece na agenda, mas não conta valor nenhum</b></div></div>
           <div className="row" style={{ minHeight:52 }}><span className="badge b-neutral" style={{ minWidth:76, justifyContent:"center" }}>manut alo</span><div className="r-main"><b style={{ fontWeight:500, fontSize:14 }}>Um serviço só: a manutenção. "manut após" = após 30 dias</b></div></div>
-          <div className="row" style={{ minHeight:52 }}><span className="badge b-neutral" style={{ minWidth:76, justifyContent:"center" }}>mão e pé</span><div className="r-main"><b style={{ fontWeight:500, fontSize:14 }}>Dois serviços na mesma cliente</b></div></div>
+          <div className="row" style={{ minHeight:52 }}><span className="badge b-neutral" style={{ minWidth:76, justifyContent:"center" }}>mão e pé</span><div className="r-main"><b style={{ fontWeight:500, fontSize:14 }}>Única soma: esmaltação nas mãos e nos pés</b></div></div>
         </section>
       </div>
     );
