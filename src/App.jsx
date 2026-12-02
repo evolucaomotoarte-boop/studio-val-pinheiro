@@ -237,8 +237,14 @@ function lerTituloEvento(titulo) {
       if (regra.pe && (prox === "pe" || prox === "pes")) { id = regra.pe; usados.add(i + 1); }
       else if (regra.alo && ["alo","along","alongamento"].includes(prox)) { id = regra.alo; usados.add(i + 1); }
       else if (regra.com && temCom) id = regra.com;
+      // "manutenção após 30 dias" → manutenção após (menor valor, a menos que tenha "com")
+      if (id === "man_30" && toks.some(x => x === "apos" || x === "depois")) id = temCom ? "man_pos_com" : "man_pos_sem";
       if (!ids.includes(id)) ids.push(id);
     }
+  }
+  // "manutenção (do) alongamento" é um serviço só: a manutenção
+  if (ids.some(x => x.startsWith("man_"))) {
+    for (const alo of ["alo_sem", "alo_com"]) { const k = ids.indexOf(alo); if (k >= 0) ids.splice(k, 1); }
   }
   let nome = palavras.slice(0, fimNome).join(" ").replace(/[-–:,;/]+$/, "").trim();
   if (!nome) {
@@ -1576,6 +1582,7 @@ function AbaAjustes({ servicos, salvarServicos, atendimentos, salvarAtendimentos
           ))}
           <div className="row" style={{ minHeight:52 }}><span className="badge b-warn" style={{ minWidth:76, justifyContent:"center" }}>30 pg</span><div className="r-main"><b style={{ fontWeight:500, fontSize:14 }}>Sinal de R$ 30 já pago</b></div></div>
           <div className="row" style={{ minHeight:52 }}><span className="badge b-neutral" style={{ minWidth:76, justifyContent:"center" }}>com</span><div className="r-main"><b style={{ fontWeight:500, fontSize:14 }}>Versão com esmaltação (banho com, bli com, alo com). Sem "com", o app usa o menor valor.</b></div></div>
+          <div className="row" style={{ minHeight:52 }}><span className="badge b-neutral" style={{ minWidth:76, justifyContent:"center" }}>manut alo</span><div className="r-main"><b style={{ fontWeight:500, fontSize:14 }}>Um serviço só: a manutenção. "manut após" = após 30 dias</b></div></div>
           <div className="row" style={{ minHeight:52 }}><span className="badge b-neutral" style={{ minWidth:76, justifyContent:"center" }}>mão e pé</span><div className="r-main"><b style={{ fontWeight:500, fontSize:14 }}>Dois serviços na mesma cliente</b></div></div>
         </section>
       </div>
