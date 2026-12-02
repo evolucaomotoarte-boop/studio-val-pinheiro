@@ -334,3 +334,35 @@ button.setting:active { background: var(--surface-2); }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
+
+/* ── Agenda conectada ── */
+.time { width: 48px; flex: none; font: 800 15px var(--font-display); font-variant-numeric: tabular-nums; color: var(--text-2); }
+.row.done { opacity: .62; }
+.row.sinal { background: var(--warning-soft); }
+.dayscroll { display: flex; gap: 8px; overflow-x: auto; scrollbar-width: none; margin-inline: -16px; padding: 2px 16px; scroll-snap-type: x proximity; }
+.dayscroll::-webkit-scrollbar { display: none; }
+.day { flex: none; width: 54px; min-height: 70px; border-radius: 16px; border: 1.5px solid var(--border); background: var(--surface); display: grid; place-items: center; align-content: center; gap: 2px; scroll-snap-align: center; transition: transform .12s, background-color .15s; }
+.day:active { transform: scale(.95); }
+.day small { font: 600 11px var(--font-body); color: var(--text-3); text-transform: uppercase; }
+.day b { font: 800 18px var(--font-display); font-variant-numeric: tabular-nums; }
+.day i { width: 5px; height: 5px; border-radius: 50%; background: var(--primary); }
+.day.hoje { border-color: var(--primary); }
+.day.on { background: var(--text); border-color: var(--text); color: var(--bg); }
+.day.on small { color: var(--bg); opacity: .75; }
+.day.on i { background: var(--bg); }
+
+/* ── Previsão ── */
+.pbars { display: grid; gap: 6px; align-items: end; height: 150px; }
+.pb { display: grid; gap: 4px; justify-items: center; align-self: end; min-width: 0; }
+.pb em { font: 700 10.5px var(--font-display); font-style: normal; color: var(--text-2); font-variant-numeric: tabular-nums; }
+.pb small { font: 600 11px var(--font-body); color: var(--text-3); }
+.pb small.on { color: var(--primary); font-weight: 800; }
+.pb-col { width: 100%; max-width: 32px; display: flex; flex-direction: column; border-radius: 8px 8px 4px 4px; overflow: hidden; }
+.pb-col i { display: block; width: 100%; }
+.pb-col .real { background: var(--success); }
+.pb-col .fc, .leg-prev { background: repeating-linear-gradient(135deg, color-mix(in srgb, var(--primary) 38%, transparent) 0 5px, color-mix(in srgb, var(--primary) 16%, transparent) 5px 10px); }
+.pb-col .zero { height: 3px; background: var(--border); }
+.leg-prev { width: 10px; height: 10px; border-radius: 3px; display: inline-block; border: 1px dashed var(--primary); }
+.meta-bar { height: 12px; border-radius: 6px; background: var(--surface-2); display: flex; overflow: hidden; }
+.meta-bar i { display: block; height: 100%; }
+.meta-bar .meta-prev { background: repeating-linear-gradient(135deg, var(--primary) 0 5px, color-mix(in srgb, var(--primary) 55%, transparent) 5px 10px); }

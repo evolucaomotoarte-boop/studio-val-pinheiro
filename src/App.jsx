@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useRef, createContext, useContext } from "react";
+import { useState, useEffect, useCallback, useRef, useMemo, createContext, useContext } from "react";
 import "./styles.css";
 
 const FIREBASE_CONFIG = {
@@ -166,6 +166,9 @@ const ICONS = {
   shield:'<path d="M12 3 4 6v6c0 4.5 3.4 8.3 8 9 4.6-.7 8-4.5 8-9V6z"/><path d="M9 12l2 2 4-4"/>',
   search:'<circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/>',
   logout:'<path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3M10 17l-5-5 5-5M5 12h11"/>',
+  trend:'<path d="M3 17l6-6 4 4 8-8"/><path d="M15 7h6v6"/>',
+  target:'<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1"/>',
+  link:'<path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/>',
   star:'<path d="M12 3l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1-4.4-4.3 6.1-.9z"/>',
 };
 function Icon({ n, className = "i", style }) {
@@ -183,6 +186,128 @@ const PAG = {
   Dinheiro: { ic:"cash", cls:"ic-warn", cor:"var(--warning)" },
 };
 const pagInfo = (f) => PAG[f] || { ic:"list", cls:"", cor:"var(--text-3)" };
+
+// ── GOOGLE AGENDA ────────────────────────────────────────────────────────────
+const GCAL_SCOPE = "https://www.googleapis.com/auth/calendar.readonly";
+const AGENDA_PADRAO = "lbhome20@gmail.com";
+const semAcento = (s) => String(s || "").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
+
+// Palavras que a Val escreve no título do evento → serviço da tabela
+const PALAVRAS_SERVICO = [
+  { chaves:["mao","maos"], id:"emg_mao", exemplo:"mão" },
+  { chaves:["pe","pes","pezinho"], id:"emg_pe", exemplo:"pé" },
+  { chaves:["banho","bdg"], id:"bdg_com", sem:"bdg_sem", exemplo:"banho" },
+  { chaves:["bli","blind","blindagem"], id:"bli_com", sem:"bli_sem", exemplo:"bli" },
+  { chaves:["alo","along","alongamento"], id:"alo_com", sem:"alo_sem", exemplo:"alo" },
+  { chaves:["man","manut","manutencao"], id:"man_30", exemplo:"manut" },
+  { chaves:["cut","cutilagem"], id:"cut_mao", pe:"cut_pe", exemplo:"cut" },
+  { chaves:["fran","francesinha"], id:"dec_fra", exemplo:"francesinha" },
+  { chaves:["dec","decoracao"], id:"dec_par", exemplo:"dec" },
+  { chaves:["cromado","cromo"], id:"poc_cro", exemplo:"cromado" },
+  { chaves:["remocao","rem"], id:"rem_esm", alo:"rem_alo", exemplo:"remoção" },
+];
+const PALAVRAS_SINAL = ["pg","pago","paga","pagou","sinal"];
+
+// "Tainara pé 30 pg" → { nome:"Tainara", ids:["emg_pe"], sinal:30 }
+function lerTituloEvento(titulo) {
+  const palavras = String(titulo || "").trim().split(/\s+/).filter(Boolean);
+  const toks = palavras.map(p => semAcento(p).replace(/[^a-z0-9.,]/g, ""));
+  const temSem = toks.includes("sem");
+  const ids = [];
+  const usados = new Set();
+  let sinal = 0;
+  let fimNome = palavras.length;
+  for (let i = 0; i < toks.length; i++) {
+    if (usados.has(i)) continue;
+    const t = toks[i], prox = toks[i + 1] || "";
+    const num = t.match(/^(\d+(?:[.,]\d+)?)(pg|pago|paga|pagou|sinal)?$/);
+    if (num) {
+      fimNome = Math.min(fimNome, i);
+      const n = parseFloat(num[1].replace(",", "."));
+      if (num[2]) sinal += n;
+      else if (PALAVRAS_SINAL.includes(prox)) { sinal += n; usados.add(i + 1); }
+      continue;
+    }
+    if (t === "sinal" && /^\d/.test(prox)) { sinal += parseFloat(prox.replace(",", ".")); usados.add(i + 1); fimNome = Math.min(fimNome, i); continue; }
+    const regra = PALAVRAS_SERVICO.find(r => r.chaves.includes(t));
+    if (regra) {
+      fimNome = Math.min(fimNome, i);
+      let id = regra.id;
+      if (regra.pe && (prox === "pe" || prox === "pes")) { id = regra.pe; usados.add(i + 1); }
+      else if (regra.alo && ["alo","along","alongamento"].includes(prox)) { id = regra.alo; usados.add(i + 1); }
+      else if (regra.sem && temSem) id = regra.sem;
+      if (!ids.includes(id)) ids.push(id);
+    }
+  }
+  let nome = palavras.slice(0, fimNome).join(" ").replace(/[-–:,;/]+$/, "").trim();
+  if (!nome) {
+    // Título começa com sinal ou serviço ("Sinal 20 Bia mão"): usa as palavras que sobraram
+    const ignorar = new Set(["e","sem","com","de","da","do","+","-",...PALAVRAS_SINAL]);
+    nome = palavras.filter((p, i) => {
+      const t = toks[i];
+      return t && !usados.has(i) && !ignorar.has(t) && !/^\d/.test(t) && !PALAVRAS_SERVICO.some(r => r.chaves.includes(t));
+    }).join(" ") || palavras.join(" ");
+  }
+  return { nome, ids, sinal };
+}
+
+// Evento do Google → item da agenda do app
+function eventoParaItem(ev, servicos) {
+  const ini = ev.start || {};
+  if (!ini.dateTime) return null; // ignora eventos de dia inteiro (não são clientes)
+  const d = new Date(ini.dateTime);
+  const p = lerTituloEvento(ev.summary || "");
+  const svs = p.ids.map(id => servicos.find(s => s.id === id)).filter(Boolean);
+  return {
+    id: ev.id, titulo: ev.summary || "(sem título)",
+    data: isoLocal(d), hora: `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`,
+    nome: p.nome, servicos: svs, sinal: p.sinal,
+    valor: svs.reduce((x, sv) => x + (Number(sv.preco) || 0), 0),
+    semServico: svs.length === 0,
+  };
+}
+// Atendimentos já registrados para um evento (pelo vínculo ou pelo nome da cliente no mesmo dia)
+function registroDoEvento(ev, atendimentos) {
+  const nome = semAcento(ev.nome).trim();
+  const itens = atendimentos.filter(a => a.agendaEventoId === ev.id || (a.data === ev.data && a.cliente && semAcento(a.cliente).trim() === nome));
+  return itens.length ? { itens, total: itens.reduce((x, a) => x + a.valor, 0) } : null;
+}
+function lerTokenAgenda() {
+  try {
+    const t = JSON.parse(localStorage.getItem("vp_gcal") || "null");
+    return t && t.token && t.exp > Date.now() ? t.token : null;
+  } catch { return null; }
+}
+function agendaFoiConectada() { try { return localStorage.getItem("vp_gcal_conectada") === "1"; } catch { return false; } }
+// Período buscado: do início da semana/mês até o fim do mês (ou 3 semanas à frente)
+function janelaAgenda() {
+  const hj = new Date();
+  const ini = new Date(Math.min(inicioDaSemana(hj).getTime(), new Date(hj.getFullYear(), hj.getMonth(), 1).getTime(), hj.getTime() - 7 * 864e5));
+  const fimSemana = new Date(inicioDaSemana(hj)); fimSemana.setDate(fimSemana.getDate() + 6);
+  const fim = new Date(Math.max(new Date(hj.getFullYear(), hj.getMonth() + 1, 0).getTime(), fimSemana.getTime(), hj.getTime() + 21 * 864e5));
+  return [isoLocal(ini), isoLocal(fim)];
+}
+async function buscarEventosGoogle(token, agendaId) {
+  const [ini, fim] = janelaAgenda();
+  const params = new URLSearchParams({
+    timeMin: new Date(ini + "T00:00:00").toISOString(),
+    timeMax: new Date(fim + "T23:59:59").toISOString(),
+    singleEvents: "true", orderBy: "startTime", maxResults: "2500",
+  });
+  const r = await fetch(`https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(agendaId)}/events?${params}`, { headers: { Authorization: `Bearer ${token}` } });
+  if (!r.ok) {
+    const e = new Error("agenda"); e.status = r.status;
+    try { e.detalhe = (await r.json()).error.message; } catch {}
+    throw e;
+  }
+  const j = await r.json();
+  return (j.items || []).filter(ev => ev.status !== "cancelled");
+}
+function mensagemErroAgenda(e, agendaId) {
+  if (e.status === 404) return `Não encontrei a agenda ${agendaId}. Confira se ela foi compartilhada com esta conta.`;
+  if (e.status === 403) return /not been used|disabled/i.test(e.detalhe || "") ? "A leitura de agenda ainda não foi ativada no projeto do Google." : "O Google recusou o acesso a esta agenda. Confira o compartilhamento.";
+  return "Não deu para ler a agenda agora. Verifique a internet e tente de novo.";
+}
 
 // ── CONTEXTO DE INTERFACE (avisos e confirmações dentro do app) ─────────────
 const UI = createContext({ toast: () => {}, confirmar: async () => false });
@@ -315,19 +440,27 @@ function TelaCarregando() {
 // ══════════════════════════════════════════════════════════════════════════════
 // REGISTRAR ATENDIMENTO (hoje ou dia passado) — com lista para salvar vários
 // ══════════════════════════════════════════════════════════════════════════════
-function RegistrarSheet({ servicos, data, onClose, onSalvar }) {
+function RegistrarSheet({ servicos, data, pre, onClose, onSalvar }) {
   const { confirmar } = useUI();
+  const p = pre || {};
   const ehHoje = data === today();
   const cats = [...new Set(servicos.map(s => s.categoria))];
-  const [etapa, setEtapa] = useState(1);
+  const [etapa, setEtapa] = useState(p.servico ? 2 : 1);
   const [cat, setCat] = useState(cats[0] || "Básicos");
-  const [sel, setSel] = useState(null);
-  const [valor, setValor] = useState("");
+  const [sel, setSel] = useState(p.servico || null);
+  const [valor, setValor] = useState(p.servico && p.servico.preco > 0 ? String(p.servico.preco) : "");
   const [pag, setPag] = useState("PIX");
-  const [cliente, setCliente] = useState("");
-  const [obs, setObs] = useState("");
+  const [cliente, setCliente] = useState(p.cliente || "");
+  const [obs, setObs] = useState(p.obs || "");
   const [erro, setErro] = useState("");
-  const [carrinho, setCarrinho] = useState([]);
+  const vinculo = p.eventoId ? { agendaEventoId: p.eventoId } : {};
+  // Serviços extras lidos do título (ex.: "mão e pé") já entram na lista; herdam a forma de pagamento escolhida
+  const [carrinho, setCarrinho] = useState(() => (p.extras || []).map((sv, i) => ({
+    tempId: Date.now() + i + Math.random(), servicoId: sv.id, servicoNome: sv.nome, valor: Number(sv.preco) || 0,
+    cliente: p.cliente || "", obs: "", categoria: sv.categoria, formaPagamento: "PIX", herdaPag: true, ...vinculo,
+  })));
+  const [sinalUsado, setSinalUsado] = useState(false);
+  const sinal = !sinalUsado && p.sinal > 0 ? p.sinal : 0;
   const valorRef = useRef(null);
 
   const totalCarrinho = carrinho.reduce((s, i) => s + i.valor, 0);
@@ -339,15 +472,21 @@ function RegistrarSheet({ servicos, data, onClose, onSalvar }) {
   function montarItem() {
     const v = lerValor(valor);
     if (!v || v <= 0) { setErro("Informe um valor maior que zero"); valorRef.current && valorRef.current.focus(); return null; }
-    return { tempId: Date.now() + Math.random(), servicoId: sel.id, servicoNome: sel.nome, valor: v, cliente: cliente.trim(), obs: obs.trim(), categoria: sel.categoria, formaPagamento: pag };
+    const it = { tempId: Date.now() + Math.random(), servicoId: sel.id, servicoNome: sel.nome, valor: v, cliente: cliente.trim(), obs: obs.trim(), categoria: sel.categoria, formaPagamento: pag, ...vinculo };
+    if (sinal > 0) it.sinal = sinal; // o sinal fica registrado junto do atendimento
+    return it;
   }
-  function limpar() { setEtapa(1); setSel(null); setValor(""); setObs(""); setCliente(""); setPag("PIX"); setErro(""); }
-  function adicionarOutro() { const it = montarItem(); if (!it) return; setCarrinho(c => [...c, it]); limpar(); }
+  function limpar() { setEtapa(1); setSel(null); setValor(""); setObs(""); setCliente(p.cliente || ""); setPag("PIX"); setErro(""); }
+  function adicionarOutro() { const it = montarItem(); if (!it) return; if (it.sinal) setSinalUsado(true); setCarrinho(c => [...c, it]); limpar(); }
   function salvarTudo(incluirAtual) {
-    const itens = [...carrinho];
-    if (incluirAtual) { const it = montarItem(); if (!it) return; itens.push(it); }
+    let itens = [...carrinho];
+    if (incluirAtual) {
+      const it = montarItem(); if (!it) return;
+      itens = itens.map(x => x.herdaPag ? { ...x, formaPagamento: pag } : x);
+      itens.push(it);
+    }
     if (!itens.length) return;
-    onSalvar(itens.map(({ tempId, ...resto }) => resto));
+    onSalvar(itens.map(({ tempId, herdaPag, ...resto }) => resto));
   }
   async function fechar() {
     const pendentes = carrinho.length + (etapa === 2 ? 1 : 0);
@@ -358,7 +497,7 @@ function RegistrarSheet({ servicos, data, onClose, onSalvar }) {
     onClose();
   }
 
-  const titulo = ehHoje ? "Novo atendimento" : `Lançar em ${diaCurto(data)}`;
+  const titulo = p.eventoId ? `${p.cliente || "Cliente"} · ${p.hora || diaCurto(data)}` : ehHoje ? "Novo atendimento" : `Lançar em ${diaCurto(data)}`;
   const sub = etapa === 1 ? "Passo 1 de 2 · Escolha o serviço" : "Passo 2 de 2 · Valor e pagamento";
 
   const footer = etapa === 1
@@ -414,7 +553,7 @@ function RegistrarSheet({ servicos, data, onClose, onSalvar }) {
       {etapa === 2 && sel && (
         <>
           <div className="row sel" style={{ borderRadius:14, border:0, minHeight:56 }}>
-            <div className="r-main"><b>{sel.nome}</b><small>{sel.categoria}</small></div>
+            <div className="r-main"><b>{sel.nome}</b><small>{p.eventoId && p.servico && sel.id === p.servico.id ? `Lido da agenda: "${p.titulo}"` : sel.categoria}</small></div>
             <button className="link" onClick={() => { setEtapa(1); setErro(""); }}>Trocar</button>
           </div>
           <div className="field">
@@ -426,8 +565,13 @@ function RegistrarSheet({ servicos, data, onClose, onSalvar }) {
             {erro ? <span className="help err"><Icon n="alert" className="i i-sm" />{erro}</span>
                   : sel.preco > 0 && <span className="help">Preço da tabela. Toque para alterar.</span>}
           </div>
+          {sinal > 0 && (
+            <div className="banner bn-warn" style={{ alignItems:"center" }}>
+              <Icon n="bolt" /><span style={{ flex:1 }}><b>Sinal de {fmtV(sinal)} já pago.</b> Cobrar agora: <b>{fmtV(Math.max(0, totalCarrinho + valorAtual - sinal))}</b></span>
+            </div>
+          )}
           <div className="field">
-            <span className="lbl">Forma de pagamento</span>
+            <span className="lbl">{sinal > 0 ? "Como pagou o restante?" : "Forma de pagamento"}</span>
             <div className="pay">
               {FORMAS_PAGAMENTO.map(f => (
                 <button key={f} className={pag === f ? "on" : ""} aria-pressed={pag === f} onClick={() => setPag(f)}><Icon n={pagInfo(f).ic} />{f}</button>
@@ -436,7 +580,7 @@ function RegistrarSheet({ servicos, data, onClose, onSalvar }) {
           </div>
           <div className="field">
             <label htmlFor="reg-cliente">Cliente (opcional)</label>
-            <input id="reg-cliente" className="input" value={cliente} onChange={e => setCliente(e.target.value)} placeholder="Nome da cliente ou aluna" autoComplete="off" />
+            <input id="reg-cliente" className="input" style={p.cliente && cliente === p.cliente ? { borderColor:"var(--primary)", background:"var(--primary-soft)" } : undefined} value={cliente} onChange={e => setCliente(e.target.value)} placeholder="Nome da cliente ou aluna" autoComplete="off" />
           </div>
           <div className="field">
             <label htmlFor="reg-obs">Observação (opcional)</label>
@@ -518,6 +662,58 @@ function LinhaAtendimento({ a, onClick, mostrarData }) {
   );
 }
 
+function LinhaEvento({ ev, reg, podeRegistrar, onRegistrar, onAbrir }) {
+  const pendente = !reg;
+  return (
+    <div className={"row" + (reg ? " done" : ev.sinal > 0 ? " sinal" : "")} onClick={reg && onAbrir ? () => onAbrir(reg.itens[0]) : undefined} style={reg && onAbrir ? { cursor:"pointer" } : undefined}>
+      <span className="time">{ev.hora}</span>
+      <div className="r-main">
+        <b>{ev.nome}</b>
+        <small>
+          {reg ? <><span className="badge b-ok"><Icon n="check" className="i i-sm" />Registrado</span>{fmtV(reg.total)}</>
+            : <>
+                {ev.semServico ? <span className="badge b-err">Sem serviço no título</span> : <span>{ev.servicos.map(x => x.nome).join(" + ")}</span>}
+                {ev.sinal > 0 && <span className="badge b-warn">Sinal {fmtV(ev.sinal)}</span>}
+              </>}
+        </small>
+      </div>
+      {pendente && !ev.semServico && <div className="r-val" style={{ fontSize:15 }}>{fmtV(ev.valor)}</div>}
+      {pendente && podeRegistrar && <button className="btn btn-soft btn-sm" onClick={() => onRegistrar(ev)}>Registrar</button>}
+    </div>
+  );
+}
+
+// Avisos de conexão da agenda (conectar, expirou, erro)
+function AvisoAgenda({ gcal, onConectar, onAtualizar, compacto }) {
+  if (gcal.status === "desconectado") {
+    if (compacto) return null;
+    return (
+      <div className="card"><div className="empty">
+        <div className="e-ic"><Icon n="cal" /></div>
+        <h3>Conecte o Google Agenda</h3>
+        <p>As clientes marcadas na agenda aparecem aqui, com serviço e sinal. Registrar vira um toque.</p>
+        <button className="btn btn-primary" style={{ marginTop:8 }} onClick={onConectar}><Icon n="link" />Conectar agenda</button>
+      </div></div>
+    );
+  }
+  if (gcal.status === "conectando") return <div className="banner bn-info" style={{ alignItems:"center" }}><span className="spin" /><span>Conectando à agenda… confirme na janela do Google.</span></div>;
+  if (gcal.status === "expirado") return (
+    <div className="banner bn-info" style={{ alignItems:"center" }}>
+      <Icon n="refresh" /><span style={{ flex:1 }}>Por segurança, o Google pede confirmação a cada hora.</span>
+      <button className="btn btn-sm btn-primary" onClick={onConectar}>Atualizar</button>
+    </div>
+  );
+  if (gcal.status === "erro") return (
+    <div className="banner bn-err" style={{ alignItems:"center" }}>
+      <Icon n="alert" /><span style={{ flex:1 }}>{gcal.erro}</span>
+      <button className="btn btn-sm" style={{ color:"var(--danger)" }} onClick={onAtualizar}>Tentar</button>
+    </div>
+  );
+  return null;
+}
+
+function hhmm(ms) { const d = new Date(ms); return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`; }
+
 function SyncTag({ status, usuario }) {
   const map = {
     syncing: ["busy", "Salvando…"],
@@ -531,7 +727,7 @@ function SyncTag({ status, usuario }) {
 // ══════════════════════════════════════════════════════════════════════════════
 // ABA INÍCIO
 // ══════════════════════════════════════════════════════════════════════════════
-function AbaInicio({ atendimentos, usuario, syncStatus, onRegistrar, onEditar, onTentarSync }) {
+function AbaInicio({ atendimentos, usuario, syncStatus, onRegistrar, onEditar, onTentarSync, onAjustes, eventos, gcal, onConectar, onAtualizarAgenda, onRegistrarEvento, onVerAgenda }) {
   const [aberto, setAberto] = useState(null);
   const hj = today();
   const atendHoje = atendimentos.filter(a => a.data === hj);
@@ -539,6 +735,10 @@ function AbaInicio({ atendimentos, usuario, syncStatus, onRegistrar, onEditar, o
   const iniSemana = isoLocal(inicioDaSemana());
   const totalSemana = atendimentos.filter(a => a.data >= iniSemana && a.data <= hj).reduce((s, a) => s + a.valor, 0);
   const palavra = palavraDoDia();
+  const agendaLigada = gcal.status !== "desconectado";
+  const eventosHoje = eventos.filter(e => e.data === hj).sort((a, b) => a.hora.localeCompare(b.hora));
+  const pendHoje = eventosHoje.filter(e => !registroDoEvento(e, atendimentos));
+  const previstoHoje = totalHoje + pendHoje.reduce((x, e) => x + (e.semServico ? e.sinal : e.valor), 0);
 
   const diasAnteriores = [1, 2, 3].map(i => {
     const d = new Date(); d.setDate(d.getDate() - i);
@@ -554,6 +754,9 @@ function AbaInicio({ atendimentos, usuario, syncStatus, onRegistrar, onEditar, o
           <h1>{saudacao()}, Val</h1>
           <small>{diaLabel(hj)} · <SyncTag status={syncStatus} usuario={usuario} /></small>
         </div>
+        <button className="avatar" style={{ width:44, height:44, fontSize:15 }} onClick={onAjustes} aria-label="Ajustes">
+          {usuario && usuario.photoURL ? <img src={usuario.photoURL} alt="" referrerPolicy="no-referrer" /> : "V"}
+        </button>
       </header>
 
       {syncStatus === "error" && (
@@ -572,11 +775,24 @@ function AbaInicio({ atendimentos, usuario, syncStatus, onRegistrar, onEditar, o
         <div className="h-row">
           <div><small>Atendimentos</small><b>{atendHoje.length}</b></div>
           <div><small>Ticket médio</small><b>{atendHoje.length ? fmtCompact(totalHoje / atendHoje.length) : "–"}</b></div>
-          <div><small>Na semana</small><b>{fmtCompact(totalSemana)}</b></div>
+          {agendaLigada && eventosHoje.length > 0
+            ? <div><small>Previsto hoje</small><b>{fmtCompact(previstoHoje)}</b></div>
+            : <div><small>Na semana</small><b>{fmtCompact(totalSemana)}</b></div>}
         </div>
       </section>
 
       <button className="btn btn-primary btn-lg btn-block" onClick={onRegistrar}><Icon n="plus" />Registrar atendimento</button>
+
+      {agendaLigada && (
+        <section className="card" aria-label="Próximas da agenda">
+          <div className="card-h"><h3>Agenda de hoje</h3><button className="link" onClick={onVerAgenda}>Ver agenda</button></div>
+          {gcal.status !== "ok" && <div style={{ padding:"0 16px 12px" }}><AvisoAgenda gcal={gcal} onConectar={onConectar} onAtualizar={onAtualizarAgenda} compacto /></div>}
+          {gcal.status === "ok" && eventosHoje.length === 0 && <p style={{ padding:"0 16px 14px", color:"var(--text-3)", fontSize:14 }}>Nenhuma cliente marcada para hoje.</p>}
+          {gcal.status === "ok" && eventosHoje.length > 0 && pendHoje.length === 0 && <p style={{ padding:"0 16px 14px", color:"var(--success)", fontSize:14, fontWeight:600 }}>Todas as clientes de hoje já foram registradas.</p>}
+          {pendHoje.slice(0, 5).map(ev => <LinhaEvento key={ev.id} ev={ev} podeRegistrar onRegistrar={onRegistrarEvento} />)}
+          {pendHoje.length > 5 && <div className="card-b" style={{ paddingTop:8 }}><button className="link" onClick={onVerAgenda}>Mais {pendHoje.length - 5} na agenda</button></div>}
+        </section>
+      )}
 
       <section className="card" aria-label="Atendimentos de hoje">
         <div className="card-h"><h3>Hoje</h3>{atendHoje.length > 0 && <span className="badge b-ok">{fmtV(totalHoje)}</span>}</div>
@@ -621,7 +837,73 @@ function AbaInicio({ atendimentos, usuario, syncStatus, onRegistrar, onEditar, o
 // ══════════════════════════════════════════════════════════════════════════════
 // ABA AGENDA (calendário) — lançar em dia passado + editar data
 // ══════════════════════════════════════════════════════════════════════════════
-function AbaAgenda({ atendimentos, onEditar, onLancar }) {
+function AbaAgenda({ atendimentos, eventos, gcal, onConectar, onAtualizar, onEditar, onLancar, onRegistrarEvento, onAjustes }) {
+  const [modo, setModo] = useState("dia");
+  const hj = today();
+  const [diaSel, setDiaSel] = useState(hj);
+  const seg = (
+    <div className="seg" role="tablist" aria-label="Visualização">
+      <button role="tab" aria-selected={modo === "dia"} className={modo === "dia" ? "on" : ""} onClick={() => setModo("dia")}>Dia</button>
+      <button role="tab" aria-selected={modo === "mes"} className={modo === "mes" ? "on" : ""} onClick={() => setModo("mes")}>Mês</button>
+    </div>
+  );
+  if (modo === "mes") return <AgendaMes atendimentos={atendimentos} onEditar={onEditar} onLancar={onLancar} seg={seg} onAjustes={onAjustes} />;
+
+  const dias = Array.from({ length: 17 }, (_, i) => { const d = new Date(); d.setDate(d.getDate() - 3 + i); return isoLocal(d); });
+  const temEvento = new Set(eventos.map(e => e.data));
+  const evDia = eventos.filter(e => e.data === diaSel).sort((a, b) => a.hora.localeCompare(b.hora));
+  const linhas = evDia.map(ev => ({ ev, reg: registroDoEvento(ev, atendimentos) }));
+  const ligados = new Set(linhas.flatMap(l => l.reg ? l.reg.itens.map(a => a.id) : []));
+  const foraAgenda = atendimentos.filter(a => a.data === diaSel && !ligados.has(a.id));
+  const recebido = atendimentos.filter(a => a.data === diaSel).reduce((x, a) => x + a.valor, 0);
+  const aReceber = linhas.filter(l => !l.reg).reduce((x, l) => x + (l.ev.semServico ? 0 : Math.max(0, l.ev.valor - l.ev.sinal)), 0);
+  const isFuturo = diaSel > hj;
+  const status = gcal.carregando ? "Atualizando…" : gcal.atualizadoEm ? `Atualizada às ${hhmm(gcal.atualizadoEm)}` : "";
+
+  return (
+    <div className="page">
+      <header className="page-head">
+        <div className="ph-main">
+          <h1>Agenda</h1>
+          <small>{gcal.status === "ok" ? <span className={"sync " + (gcal.carregando ? "busy" : "ok")}>{status || "Google Agenda"}</span> : gcal.status === "desconectado" ? "Google Agenda não conectado" : <span className="sync off">Agenda desatualizada</span>}</small>
+        </div>
+        {gcal.status === "ok" && <button className="icon-btn" onClick={onAtualizar} disabled={gcal.carregando} aria-label="Atualizar agenda">{gcal.carregando ? <span className="spin" /> : <Icon n="refresh" />}</button>}
+        <button className="icon-btn" onClick={onAjustes} aria-label="Ajustes"><Icon n="gear" /></button>
+      </header>
+      {seg}
+      <AvisoAgenda gcal={gcal} onConectar={onConectar} onAtualizar={onAtualizar} />
+
+      <div className="dayscroll" role="tablist" aria-label="Dias">
+        {dias.map(d => {
+          const dt = new Date(d + "T12:00:00");
+          return (
+            <button key={d} role="tab" aria-selected={d === diaSel} className={"day" + (d === diaSel ? " on" : "") + (d === hj ? " hoje" : "")} onClick={() => setDiaSel(d)}>
+              <small>{d === hj ? "Hoje" : DIAS_LONGOS[dt.getDay()].slice(0, 3)}</small><b>{dt.getDate()}</b>{temEvento.has(d) ? <i /> : <i style={{ opacity:0 }} />}
+            </button>
+          );
+        })}
+      </div>
+
+      <div style={{ display:"flex", justifyContent:"space-between", alignItems:"baseline", gap:8, flexWrap:"wrap" }}>
+        <b style={{ font:"700 16px var(--font-display)" }}>{diaSel === hj ? "Hoje" : diaLabel(diaSel)}{evDia.length > 0 ? ` · ${evDia.length} cliente${evDia.length > 1 ? "s" : ""}` : ""}</b>
+        {(recebido > 0 || aReceber > 0) && <span style={{ fontSize:13, color:"var(--text-3)" }}>{fmtV(recebido)} recebido{aReceber > 0 ? ` · ${fmtV(aReceber)} a receber` : ""}</span>}
+      </div>
+
+      <section className="card" aria-label="Clientes do dia">
+        {linhas.length === 0 && foraAgenda.length === 0 && (
+          <p style={{ padding:"16px", color:"var(--text-3)", fontSize:14 }}>{gcal.status === "ok" ? "Nenhuma cliente marcada neste dia." : "Nenhum atendimento neste dia."}</p>
+        )}
+        {linhas.map(({ ev, reg }) => <LinhaEvento key={ev.id} ev={ev} reg={reg} podeRegistrar={ev.data <= hj} onRegistrar={onRegistrarEvento} onAbrir={(a) => onEditar(a, { comData:true, comServico:true })} />)}
+        {foraAgenda.length > 0 && linhas.length > 0 && <div className="card-h" style={{ borderTop:"1px solid var(--border)" }}><h3 style={{ fontSize:14 }}>Registrados fora da agenda</h3></div>}
+        {foraAgenda.map(a => <LinhaAtendimento key={a.id} a={a} onClick={() => onEditar(a, { comData:true, comServico:true })} />)}
+      </section>
+
+      {!isFuturo && <button className="btn btn-soft btn-block" onClick={() => onLancar(diaSel)}><Icon n="plus" />{linhas.length ? "Registrar fora da agenda" : diaSel === hj ? "Registrar atendimento" : "Lançar atendimento neste dia"}</button>}
+    </div>
+  );
+}
+
+function AgendaMes({ atendimentos, onEditar, onLancar, seg, onAjustes }) {
   const [mesAtual, setMesAtual] = useState(() => today().slice(0, 7));
   const [diaSel, setDiaSel] = useState(today);
   const hj = today();
@@ -660,6 +942,7 @@ function AbaAgenda({ atendimentos, onEditar, onLancar }) {
         <button className="icon-btn" onClick={() => navMes(-1)} aria-label="Mês anterior"><Icon n="back" /></button>
         <button className="icon-btn" onClick={() => navMes(1)} aria-label="Próximo mês"><Icon n="chev" /></button>
       </header>
+      {seg}
 
       {diaSel !== hj && <button className="btn btn-ghost btn-sm" style={{ alignSelf:"flex-start", marginTop:-8 }} onClick={irHoje}><Icon n="cal" className="i i-sm" />Voltar para hoje</button>}
 
@@ -708,10 +991,167 @@ function AbaAgenda({ atendimentos, onEditar, onLancar }) {
   );
 }
 
+
+// ══════════════════════════════════════════════════════════════════════════════
+// ABA PREVISÃO — agenda × tabela de preços
+// ══════════════════════════════════════════════════════════════════════════════
+function BarrasPrevisao({ itens }) {
+  const max = Math.max(1, ...itens.map(i => i.real + i.prev));
+  const H = 110;
+  return (
+    <div className="pbars" style={{ gridTemplateColumns: `repeat(${itens.length}, 1fr)` }}>
+      {itens.map(i => (
+        <div className="pb" key={i.label}>
+          <em>{i.real + i.prev > 0 ? fmtK(i.real + i.prev) : "–"}</em>
+          <div className="pb-col">
+            {i.prev > 0 && <i className="fc" style={{ height: Math.max(4, (i.prev / max) * H) }} />}
+            {i.real > 0 && <i className="real" style={{ height: Math.max(4, (i.real / max) * H) }} />}
+            {i.real + i.prev === 0 && <i className="zero" />}
+          </div>
+          <small className={i.destaque ? "on" : ""}>{i.label}</small>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function AbaPrevisao({ atendimentos, eventos, gcal, meta, onConectar, onAtualizar, onRegistrarEvento, onAjustes, onMeta }) {
+  const [periodo, setPeriodo] = useState("semana");
+  const hj = today();
+  const [ano, mes] = hj.split("-").map(Number);
+  const iniMes = `${hj.slice(0, 7)}-01`;
+  const fimMes = `${hj.slice(0, 7)}-${String(new Date(ano, mes, 0).getDate()).padStart(2, "0")}`;
+  let ini, fim, titulo;
+  if (periodo === "hoje") { ini = fim = hj; titulo = "Hoje"; }
+  else if (periodo === "semana") {
+    const m = inicioDaSemana(); const f = new Date(m); f.setDate(m.getDate() + 6);
+    ini = isoLocal(m); fim = isoLocal(f); titulo = `${diaCurto(ini)} a ${diaCurto(fim)}`;
+  } else { ini = iniMes; fim = fimMes; titulo = MESES[mes - 1]; }
+
+  const realizadoEm = (a, b) => atendimentos.filter(x => x.data >= a && x.data <= b && x.data <= hj).reduce((s, x) => s + x.valor, 0);
+  const pendentesEm = (a, b) => eventos.filter(e => e.data >= a && e.data <= b && e.data >= hj && !registroDoEvento(e, atendimentos));
+  const valorPendente = (lista) => lista.reduce((s, e) => s + (e.semServico ? e.sinal : e.valor), 0);
+
+  const jaEntrou = realizadoEm(ini, fim);
+  const pend = pendentesEm(ini, fim).sort((a, b) => (a.data + a.hora).localeCompare(b.data + b.hora));
+  const sinais = pend.reduce((s, e) => s + e.sinal, 0);
+  const aReceber = pend.reduce((s, e) => s + (e.semServico ? 0 : Math.max(0, e.valor - e.sinal)), 0);
+  const total = jaEntrou + aReceber + sinais;
+  const semServico = pend.filter(e => e.semServico);
+  const comSinal = pend.filter(e => e.sinal > 0);
+  const agendaOk = gcal.status === "ok";
+
+  // Barras: dia a dia na semana, semana a semana no mês
+  let barras = [];
+  if (periodo === "semana") {
+    barras = Array.from({ length: 7 }, (_, i) => {
+      const d = new Date(ini + "T12:00:00"); d.setDate(d.getDate() + i); const s = isoLocal(d);
+      return { label: DIAS_LONGOS[d.getDay()].slice(0, 3), real: realizadoEm(s, s), prev: valorPendente(pendentesEm(s, s)), destaque: s === hj };
+    });
+  } else if (periodo === "mes") {
+    let cursor = new Date(ini + "T12:00:00"); let n = 1;
+    while (isoLocal(cursor) <= fim) {
+      const a = isoLocal(cursor);
+      const fimSem = new Date(cursor); fimSem.setDate(fimSem.getDate() + (7 - ((cursor.getDay() + 6) % 7)) - 1);
+      const b = isoLocal(fimSem) > fim ? fim : isoLocal(fimSem);
+      barras.push({ label: `Sem ${n}`, real: realizadoEm(a, b), prev: valorPendente(pendentesEm(a, b)), destaque: hj >= a && hj <= b });
+      cursor = new Date(b + "T12:00:00"); cursor.setDate(cursor.getDate() + 1); n++;
+    }
+  }
+
+  const mesReal = realizadoEm(iniMes, fimMes);
+  const mesPrev = valorPendente(pendentesEm(iniMes, fimMes));
+  const porDia = {};
+  pend.forEach(e => { (porDia[e.data] = porDia[e.data] || []).push(e); });
+
+  return (
+    <div className="page">
+      <header className="page-head">
+        <div className="ph-main"><h1>Previsão</h1><small>{agendaOk ? <span className={"sync " + (gcal.carregando ? "busy" : "ok")}>{gcal.carregando ? "Lendo a agenda…" : gcal.atualizadoEm ? `Agenda lida às ${hhmm(gcal.atualizadoEm)}` : "Google Agenda"}</span> : "Só com o que já foi registrado"}</small></div>
+        {agendaOk && <button className="icon-btn" onClick={onAtualizar} disabled={gcal.carregando} aria-label="Atualizar agenda">{gcal.carregando ? <span className="spin" /> : <Icon n="refresh" />}</button>}
+        <button className="icon-btn" onClick={onAjustes} aria-label="Ajustes"><Icon n="gear" /></button>
+      </header>
+
+      <div className="seg" role="tablist" aria-label="Período">
+        {[["hoje", "Hoje"], ["semana", "Semana"], ["mes", "Mês"]].map(([k, t]) => <button key={k} role="tab" aria-selected={periodo === k} className={periodo === k ? "on" : ""} onClick={() => setPeriodo(k)}>{t}</button>)}
+      </div>
+
+      <AvisoAgenda gcal={gcal} onConectar={onConectar} onAtualizar={onAtualizar} />
+
+      <section className="hero" aria-label="Previsão do período">
+        <div className="h-lab">Previsto · {titulo}{pend.length > 0 && <span className="pill">{pend.length} a atender</span>}</div>
+        <Money v={total} cents={false} className="h-val" />
+        <div className="h-row">
+          <div><small>Já entrou</small><b>{fmtCompact(jaEntrou)}</b></div>
+          <div><small>A receber</small><b>{fmtCompact(aReceber)}</b></div>
+          <div><small>Em sinais</small><b>{fmtCompact(sinais)}</b></div>
+        </div>
+      </section>
+
+      {barras.length > 0 && (
+        <section className="card" aria-label="Previsão por período">
+          <div className="card-h"><h3>{periodo === "semana" ? "Dia a dia" : "Semana a semana"}</h3><span style={{ fontSize:12, color:"var(--text-3)" }}>R$</span></div>
+          <div className="card-b">
+            <BarrasPrevisao itens={barras} />
+            <div style={{ display:"flex", gap:16, marginTop:12, fontSize:13, color:"var(--text-2)", flexWrap:"wrap" }}>
+              <span style={{ display:"flex", gap:6, alignItems:"center" }}><i style={{ width:10, height:10, borderRadius:3, background:"var(--success)" }} />Recebido</span>
+              <span style={{ display:"flex", gap:6, alignItems:"center" }}><i className="leg-prev" />Previsto pela agenda</span>
+            </div>
+          </div>
+        </section>
+      )}
+
+      <section className="card" aria-label="Meta do mês">
+        <div className="card-h"><h3>Meta de {MESES[mes - 1].toLowerCase()}</h3>{meta > 0 ? <button className="link" onClick={onMeta}>{fmtCompact(meta)}</button> : <button className="link" onClick={onMeta}>Definir meta</button>}</div>
+        <div className="card-b" style={{ display:"grid", gap:10 }}>
+          {meta > 0 ? (
+            <>
+              <div className="meta-bar"><i style={{ width: `${Math.min(100, (mesReal / meta) * 100)}%`, background:"var(--success)" }} /><i className="meta-prev" style={{ width: `${Math.max(0, Math.min(100 - (mesReal / meta) * 100, (mesPrev / meta) * 100))}%` }} /></div>
+              <p style={{ fontSize:14, color:"var(--text-2)" }}>
+                <b style={{ color:"var(--text)" }}>{fmtCompact(mesReal)}</b> recebidos{agendaOk ? <> e <b style={{ color:"var(--text)" }}>{fmtCompact(mesPrev)}</b> já agendados</> : ""}.{" "}
+                {mesReal + mesPrev >= meta ? <b style={{ color:"var(--success)" }}>Meta coberta pela agenda.</b> : <>Faltam <b style={{ color:"var(--text)" }}>{fmtCompact(meta - mesReal - mesPrev)}</b> para a meta.</>}
+              </p>
+            </>
+          ) : <p style={{ fontSize:14, color:"var(--text-2)" }}>Defina quanto quer faturar no mês para acompanhar aqui. Recebido até agora: <b style={{ color:"var(--text)" }}>{fmtCompact(mesReal)}</b>.</p>}
+        </div>
+      </section>
+
+      {semServico.length > 0 && (
+        <div className="banner bn-err"><Icon n="alert" /><span><b>{semServico.length === 1 ? `${semServico[0].nome} (${diaCurto(semServico[0].data)} ${semServico[0].hora})` : `${semServico.length} clientes`}</b> sem serviço no título da agenda. Escreva "mão", "pé", "alo"… no evento para entrar na previsão.</span></div>
+      )}
+
+      {comSinal.length > 0 && (
+        <section className="card" aria-label="Sinais recebidos">
+          <div className="card-h"><h3>Sinais já recebidos</h3><span className="badge b-warn">{fmtV(sinais)}</span></div>
+          {comSinal.map(e => (
+            <div className="row" key={e.id}>
+              <div className="r-main"><b>{e.nome}</b><small>{e.data === hj ? "Hoje" : diaLabel(e.data)} {e.hora}{!e.semServico ? ` · falta ${fmtV(Math.max(0, e.valor - e.sinal))}` : ""}</small></div>
+              <div className="r-val" style={{ color:"var(--warning)" }}>{fmtV(e.sinal)}</div>
+            </div>
+          ))}
+        </section>
+      )}
+
+      {agendaOk && (
+        <section className="card" aria-label="Clientes a atender">
+          <div className="card-h"><h3>A atender</h3><span style={{ fontSize:13, color:"var(--text-3)" }}>{pend.length} cliente{pend.length === 1 ? "" : "s"}</span></div>
+          {pend.length === 0 && <p style={{ padding:"0 16px 16px", color:"var(--text-3)", fontSize:14 }}>Nenhuma cliente pendente neste período.</p>}
+          {Object.entries(porDia).map(([d, lista]) => (
+            <div key={d}>
+              <div style={{ padding:"10px 16px 4px", font:"700 13px var(--font-body)", color:"var(--text-3)", borderTop:"1px solid var(--border)" }}>{d === hj ? "Hoje" : diaLabel(d)}</div>
+              {lista.map(ev => <LinhaEvento key={ev.id} ev={ev} podeRegistrar={ev.data <= hj} onRegistrar={onRegistrarEvento} />)}
+            </div>
+          ))}
+        </section>
+      )}
+    </div>
+  );
+}
+
 // ══════════════════════════════════════════════════════════════════════════════
 // ABA RELATÓRIOS
 // ══════════════════════════════════════════════════════════════════════════════
-function AbaRelatorios({ atendimentos, onRegistrar }) {
+function AbaRelatorios({ atendimentos, onRegistrar, onAjustes }) {
   const [periodo, setPeriodo] = useState("mes");
   const [mesSel, setMesSel] = useState(today().slice(0, 7));
   const [anoSel, setAnoSel] = useState(String(new Date().getFullYear()));
@@ -764,7 +1204,7 @@ function AbaRelatorios({ atendimentos, onRegistrar }) {
 
   return (
     <div className="page">
-      <header className="page-head"><div className="ph-main"><h1>Relatórios</h1><small>{label}</small></div></header>
+      <header className="page-head"><div className="ph-main"><h1>Relatórios</h1><small>{label}</small></div><button className="icon-btn" onClick={onAjustes} aria-label="Ajustes"><Icon n="gear" /></button></header>
 
       <div className="seg" role="tablist" aria-label="Período">
         {[["semana", "Semana"], ["mes", "Mês"], ["ano", "Ano"]].map(([p, t]) => (
@@ -877,9 +1317,11 @@ function AbaRelatorios({ atendimentos, onRegistrar }) {
 // ══════════════════════════════════════════════════════════════════════════════
 // ABA AJUSTES
 // ══════════════════════════════════════════════════════════════════════════════
-function AbaAjustes({ servicos, salvarServicos, atendimentos, salvarAtendimentos, onLogout, usuario, syncStatus, ultimoBackup, tema, setTema, onEditar }) {
+function AbaAjustes({ servicos, salvarServicos, atendimentos, salvarAtendimentos, onLogout, usuario, syncStatus, ultimoBackup, tema, setTema, onEditar, subInicial, onVoltarInicio, gcal, agendaId, meta, onSalvarConfig, onConectarAgenda, onDesconectarAgenda }) {
   const { toast, confirmar } = useUI();
-  const [sub, setSub] = useState(null);
+  const [sub, setSub] = useState(subInicial || null);
+  const [agendaLocal, setAgendaLocal] = useState(agendaId);
+  const [metaLocal, setMetaLocal] = useState(meta ? String(meta) : "");
   const [editId, setEditId] = useState(null);
   const [editPreco, setEditPreco] = useState("");
   const [busca, setBusca] = useState("");
@@ -967,7 +1409,7 @@ function AbaAjustes({ servicos, salvarServicos, atendimentos, salvarAtendimentos
 
   const voltar = (titulo) => (
     <header className="page-head">
-      <button className="icon-btn" onClick={() => { setSub(null); setEditId(null); }} aria-label="Voltar"><Icon n="back" /></button>
+      <button className="icon-btn" onClick={() => { if (subInicial && sub === subInicial) { onVoltarInicio(); return; } setSub(null); setEditId(null); }} aria-label="Voltar"><Icon n="back" /></button>
       <div className="ph-main"><h1>{titulo}</h1></div>
     </header>
   );
@@ -1048,11 +1490,74 @@ function AbaAjustes({ servicos, salvarServicos, atendimentos, salvarAtendimentos
     );
   }
 
+  // ── Google Agenda ──
+  if (sub === "agenda") {
+    const statusTxt = { ok: "Conectada", conectando: "Conectando…", expirado: "Precisa atualizar (a cada hora)", erro: "Com problema", desconectado: "Não conectada" }[gcal.status];
+    const exemplos = PALAVRAS_SERVICO.map(r => ({ palavra: r.exemplo, sv: servicos.find(x => x.id === r.id) })).filter(x => x.sv);
+    return (
+      <div className="page">
+        {voltar("Google Agenda")}
+        <section className="card">
+          <div className="setting"><div className={"ic-box " + (gcal.status === "ok" ? "ic-ok" : gcal.status === "erro" ? "ic-err" : "ic-pri")}><Icon n="cal" /></div><div className="s-main"><b>{statusTxt}</b><small>{gcal.atualizadoEm ? `Lida às ${hhmm(gcal.atualizadoEm)}` : "Só leitura: o app nunca cria nem apaga eventos"}</small></div></div>
+        </section>
+        {gcal.status === "erro" && <div className="banner bn-err"><Icon n="alert" /><span>{gcal.erro}</span></div>}
+        <div className="field">
+          <label htmlFor="cfg-agenda">Agenda lida pelo app</label>
+          <input id="cfg-agenda" className="input" value={agendaLocal} onChange={e => setAgendaLocal(e.target.value.trim())} inputMode="email" autoCapitalize="off" autoComplete="off" />
+          <span className="help">E-mail da conta que tem a agenda das clientes. Precisa estar compartilhada com {usuario ? usuario.email : "a conta do app"}.</span>
+        </div>
+        {agendaLocal && agendaLocal !== agendaId && <button className="btn btn-secondary btn-block" onClick={() => { onSalvarConfig({ agendaId: agendaLocal }); toast("Agenda alterada"); }}><Icon n="check" />Usar esta agenda</button>}
+        {gcal.status === "desconectado"
+          ? <button className="btn btn-primary btn-lg btn-block" onClick={onConectarAgenda} disabled={!usuario}><Icon n="link" />Conectar agenda</button>
+          : <>
+              <button className="btn btn-primary btn-block" onClick={onConectarAgenda}><Icon n="refresh" />Atualizar conexão</button>
+              <button className="btn btn-danger-soft btn-block" onClick={async () => { if (await confirmar({ titulo: "Desconectar a agenda?", texto: "Os atendimentos registrados continuam salvos. Só deixa de mostrar as clientes da agenda.", ok: "Desconectar", perigo: true, icone: "cal" })) onDesconectarAgenda(); }}>Desconectar</button>
+            </>}
+        <section className="card" aria-label="Como escrever na agenda">
+          <div className="card-h"><h3>Como escrever na agenda</h3></div>
+          <p style={{ padding:"0 16px 8px", fontSize:14, color:"var(--text-2)" }}>Nome da cliente e o serviço no título, como "Tainara pé 30 pg".</p>
+          {exemplos.map(x => (
+            <div className="row" key={x.palavra} style={{ minHeight:52 }}>
+              <span className="badge b-pri" style={{ minWidth:76, justifyContent:"center" }}>{x.palavra}</span>
+              <div className="r-main"><b style={{ fontWeight:500, fontSize:14 }}>{x.sv.nome}</b></div>
+              <div className="r-val" style={{ fontSize:14 }}>{fmtV(x.sv.preco)}</div>
+            </div>
+          ))}
+          <div className="row" style={{ minHeight:52 }}><span className="badge b-warn" style={{ minWidth:76, justifyContent:"center" }}>30 pg</span><div className="r-main"><b style={{ fontWeight:500, fontSize:14 }}>Sinal de R$ 30 já pago</b></div></div>
+          <div className="row" style={{ minHeight:52 }}><span className="badge b-neutral" style={{ minWidth:76, justifyContent:"center" }}>sem</span><div className="r-main"><b style={{ fontWeight:500, fontSize:14 }}>Versão sem esmaltação (banho, bli, alo)</b></div></div>
+          <div className="row" style={{ minHeight:52 }}><span className="badge b-neutral" style={{ minWidth:76, justifyContent:"center" }}>mão e pé</span><div className="r-main"><b style={{ fontWeight:500, fontSize:14 }}>Dois serviços na mesma cliente</b></div></div>
+        </section>
+      </div>
+    );
+  }
+
+  // ── Meta ──
+  if (sub === "meta") {
+    const salvarMeta = () => {
+      const v = lerValor(metaLocal);
+      if (!v || v <= 0) { toast("Informe um valor maior que zero", { icone: "alert", erro: true }); return; }
+      onSalvarConfig({ meta: v }); toast("Meta salva");
+      if (subInicial === "meta") onVoltarInicio(); else setSub(null);
+    };
+    return (
+      <div className="page">
+        {voltar("Meta mensal")}
+        <p style={{ color:"var(--text-2)", fontSize:14, marginTop:-8 }}>Quanto você quer faturar por mês. Aparece na Previsão junto com o que já está agendado.</p>
+        <div className="field">
+          <label htmlFor="cfg-meta">Meta do mês</label>
+          <div className="input money-input"><span>R$</span><input id="cfg-meta" value={metaLocal} onChange={e => setMetaLocal(e.target.value)} inputMode="decimal" placeholder="10000" autoComplete="off" onKeyDown={e => { if (e.key === "Enter") salvarMeta(); }} /></div>
+        </div>
+        <button className="btn btn-primary btn-lg btn-block" onClick={salvarMeta}><Icon n="check" />Salvar meta</button>
+        {meta > 0 && <button className="btn btn-ghost btn-block" onClick={() => { onSalvarConfig({ meta: 0 }); setMetaLocal(""); toast("Meta removida"); }}>Remover meta</button>}
+      </div>
+    );
+  }
+
   // ── Tela principal ──
   const inicial = ((usuario && usuario.displayName) || "Val").trim().charAt(0).toUpperCase();
   return (
     <div className="page">
-      <header className="page-head"><div className="ph-main"><h1>Ajustes</h1></div></header>
+      <header className="page-head"><button className="icon-btn" onClick={onVoltarInicio} aria-label="Voltar"><Icon n="back" /></button><div className="ph-main"><h1>Ajustes</h1></div></header>
 
       <section className="card">
         <div className="setting">
@@ -1073,6 +1578,12 @@ function AbaAjustes({ servicos, salvarServicos, atendimentos, salvarAtendimentos
             <button role="radio" aria-checked={tema === "dark"} className={tema === "dark" ? "on" : ""} onClick={() => setTema("dark")}><Icon n="moon" className="i i-sm" />Escuro</button>
           </div>
         </div>
+      </section>
+
+      <section className="card" aria-label="Agenda e metas">
+        <div className="card-h"><h3>Agenda e metas</h3></div>
+        <button className="setting" onClick={() => setSub("agenda")}><div className="ic-box"><Icon n="cal" /></div><div className="s-main"><b>Google Agenda</b><small>{gcal.status === "desconectado" ? "Não conectada" : agendaId}</small></div>{gcal.status === "ok" ? <span className="badge b-ok">Ativa</span> : gcal.status === "desconectado" ? null : <span className="badge b-warn">Atualizar</span>}<Icon n="chev" className="i chev" /></button>
+        <button className="setting" onClick={() => setSub("meta")}><div className="ic-box"><Icon n="target" /></div><div className="s-main"><b>Meta mensal</b><small>Usada na Previsão</small></div>{meta > 0 && <span className="num" style={{ fontSize:16 }}>{fmtCompact(meta)}</span>}<Icon n="chev" className="i chev" /></button>
       </section>
 
       <section className="card" aria-label="Studio">
@@ -1115,7 +1626,14 @@ export default function App() {
   const [atendimentos, setAtendimentos] = useLocalStorage("vp_atendimentos", []);
   const [servicos, setServicos] = useLocalStorage("vp_servicos", SERVICOS_PADRAO);
 
-  const [registrar, setRegistrar] = useState(null);   // { data }
+  const [registrar, setRegistrar] = useState(null);   // { data, pre }
+  const [ajustesSub, setAjustesSub] = useState(null);
+  const lerLS = (k) => { try { return localStorage.getItem(k); } catch { return null; } };
+  const [agendaId, setAgendaId] = useState(() => lerLS("vp_agenda_id") || AGENDA_PADRAO);
+  const [meta, setMeta] = useState(() => Number(lerLS("vp_meta")) || 0);
+  const [gcal, setGcal] = useState(() => ({ status: lerTokenAgenda() ? "ok" : agendaFoiConectada() ? "expirado" : "desconectado", eventos: [], atualizadoEm: null, erro: "", carregando: false }));
+  const agendaIdRef = useRef(agendaId);
+  useEffect(() => { agendaIdRef.current = agendaId; }, [agendaId]);
   const [edicao, setEdicao] = useState(null);         // { a, comData, comServico, onSalvo }
   const [toastState, setToastState] = useState(null);
   const [confirmState, setConfirmState] = useState(null);
@@ -1246,6 +1764,15 @@ export default function App() {
         if (!tabelaJaAplicada || mesclados.length !== salvos.length) salvarNaNuvem(uid, "servicos", mesclados);
       }
       setSyncStatus("synced");
+      // Configurações (meta e agenda) — opcional
+      try {
+        const docCfg = await dbRef.current.collection("usuarios").doc(uid).collection("dados").doc("config").get();
+        if (docCfg.exists) {
+          const c = docCfg.data() || {};
+          if (typeof c.meta === "number") { setMeta(c.meta); try { localStorage.setItem("vp_meta", String(c.meta)); } catch {} }
+          if (c.agendaId) { setAgendaId(c.agendaId); agendaIdRef.current = c.agendaId; try { localStorage.setItem("vp_agenda_id", c.agendaId); } catch {} }
+        }
+      } catch {}
       if (listaNuvem) {
         try { localStorage.setItem("vp_conta_dados", user.email || uid); } catch {}
       } else if ((atendRef.current || []).length > 0) {
@@ -1336,6 +1863,96 @@ export default function App() {
 
   function abrirEdicao(a, opts = {}) { setEdicao({ a, ...opts }); }
 
+  // ── Configurações (meta e agenda), salvas no celular e na nuvem ──
+  function salvarConfig(parcial) {
+    const nova = { meta, agendaId, ...parcial };
+    if ("meta" in parcial) { setMeta(nova.meta); try { localStorage.setItem("vp_meta", String(nova.meta)); } catch {} }
+    if ("agendaId" in parcial) {
+      setAgendaId(nova.agendaId); agendaIdRef.current = nova.agendaId;
+      try { localStorage.setItem("vp_agenda_id", nova.agendaId); } catch {}
+      setGcal(g => ({ ...g, eventos: [] }));
+      setTimeout(() => carregarEventos(), 0);
+    }
+    const u = usuarioRef.current;
+    if (u && dbRef.current) dbRef.current.collection("usuarios").doc(u.uid).collection("dados").doc("config").set({ meta: nova.meta, agendaId: nova.agendaId }).catch(() => {});
+  }
+
+  // ── Google Agenda (somente leitura) ──
+  const carregandoAgenda = useRef(false);
+  const carregarEventos = useCallback(async () => {
+    const token = lerTokenAgenda();
+    if (!token) { setGcal(g => ({ ...g, status: agendaFoiConectada() ? "expirado" : "desconectado", carregando: false })); return; }
+    if (carregandoAgenda.current) return;
+    carregandoAgenda.current = true;
+    setGcal(g => ({ ...g, carregando: true }));
+    try {
+      const eventos = await buscarEventosGoogle(token, agendaIdRef.current);
+      setGcal({ status: "ok", eventos, atualizadoEm: Date.now(), erro: "", carregando: false });
+    } catch (e) {
+      if (e.status === 401) {
+        try { localStorage.removeItem("vp_gcal"); } catch {}
+        setGcal(g => ({ ...g, status: "expirado", carregando: false }));
+      } else {
+        setGcal(g => ({ ...g, status: "erro", erro: mensagemErroAgenda(e, agendaIdRef.current), carregando: false }));
+      }
+    } finally { carregandoAgenda.current = false; }
+  }, []);
+
+  async function conectarAgenda() {
+    const u = window.firebase && window.firebase.auth && window.firebase.auth().currentUser;
+    if (!u) { toast("Entre com a conta Google do app primeiro", { icone: "alert", erro: true }); return; }
+    const antes = gcal.status;
+    setGcal(g => ({ ...g, status: "conectando", erro: "" }));
+    try {
+      const provider = new window.firebase.auth.GoogleAuthProvider();
+      provider.addScope(GCAL_SCOPE);
+      provider.setCustomParameters({ login_hint: u.email });
+      const res = await u.reauthenticateWithPopup(provider);
+      const token = res && res.credential && res.credential.accessToken;
+      if (!token) throw new Error("O Google não devolveu a permissão da agenda.");
+      try {
+        localStorage.setItem("vp_gcal", JSON.stringify({ token, exp: Date.now() + 55 * 60 * 1000 }));
+        localStorage.setItem("vp_gcal_conectada", "1");
+      } catch {}
+      await carregarEventos();
+    } catch (e) {
+      const cod = e && e.code;
+      const msg = cod === "auth/user-mismatch" ? `Na janela do Google, escolha a conta ${u.email}.`
+        : cod === "auth/popup-closed-by-user" || cod === "auth/cancelled-popup-request" ? "A janela do Google foi fechada antes de terminar."
+        : cod === "auth/popup-blocked" ? "O celular bloqueou a janela do Google. Tente de novo."
+        : "Não deu para conectar a agenda: " + ((e && e.message) || "erro desconhecido");
+      setGcal(g => ({ ...g, status: lerTokenAgenda() ? "ok" : antes === "conectando" ? "desconectado" : (antes === "erro" ? "erro" : antes), erro: g.erro }));
+      toast(msg, { icone: "alert", erro: true, dur: 6000 });
+    }
+  }
+
+  function desconectarAgenda() {
+    try { localStorage.removeItem("vp_gcal"); localStorage.removeItem("vp_gcal_conectada"); } catch {}
+    setGcal({ status: "desconectado", eventos: [], atualizadoEm: null, erro: "", carregando: false });
+    toast("Agenda desconectada");
+  }
+
+  // Lê a agenda ao abrir, ao voltar para o app e a cada 5 minutos
+  useEffect(() => {
+    if (!usuario) return;
+    carregarEventos();
+    const vis = () => { if (document.visibilityState === "visible") carregarEventos(); };
+    document.addEventListener("visibilitychange", vis);
+    const t = setInterval(() => { if (document.visibilityState === "visible") carregarEventos(); }, 5 * 60 * 1000);
+    return () => { document.removeEventListener("visibilitychange", vis); clearInterval(t); };
+  }, [usuario, carregarEventos]);
+  useEffect(() => {
+    if (usuario && (aba === "agenda" || aba === "previsao") && (!gcal.atualizadoEm || Date.now() - gcal.atualizadoEm > 2 * 60 * 1000)) carregarEventos();
+  }, [aba]); // eslint-disable-line
+
+  const eventos = useMemo(() => gcal.eventos.map(ev => eventoParaItem(ev, servicos)).filter(Boolean), [gcal.eventos, servicos]);
+
+  function registrarEvento(ev) {
+    const [principal, ...extras] = ev.servicos;
+    setRegistrar({ data: ev.data, pre: { eventoId: ev.id, titulo: ev.titulo, hora: ev.hora, cliente: ev.nome, servico: principal || null, extras, sinal: ev.sinal, obs: ev.sinal > 0 ? `Sinal de ${fmtV(ev.sinal)} pago antes` : "" } });
+  }
+  function abrirAjustes(subTela) { setAjustesSub(subTela || null); setAba("ajustes"); window.scrollTo(0, 0); }
+
   function salvarEdicao(mud) {
     const { a, onSalvo } = edicao;
     salvarAtendimentos(atendRef.current.map(x => x.id === a.id ? { ...x, ...mud } : x));
@@ -1378,7 +1995,7 @@ export default function App() {
     setAba("inicio");
   }
 
-  function irPara(id) { setAba(id); window.scrollTo(0, 0); }
+  function irPara(id) { setAba(id); setAjustesSub(null); window.scrollTo(0, 0); }
 
   const ui = { toast, confirmar };
 
@@ -1388,21 +2005,22 @@ export default function App() {
   else conteudo = (
     <div className="app">
       <main>
-        {aba === "inicio" && <AbaInicio atendimentos={atendimentos} usuario={usuario} syncStatus={syncStatus} onRegistrar={() => setRegistrar({ data: today() })} onEditar={abrirEdicao} onTentarSync={tentarSync} />}
-        {aba === "agenda" && <AbaAgenda atendimentos={atendimentos} onEditar={abrirEdicao} onLancar={(data) => setRegistrar({ data })} />}
-        {aba === "relatorios" && <AbaRelatorios atendimentos={atendimentos} onRegistrar={() => setRegistrar({ data: today() })} />}
-        {aba === "ajustes" && <AbaAjustes servicos={servicos} salvarServicos={salvarServicos} atendimentos={atendimentos} salvarAtendimentos={salvarAtendimentos} onLogout={logout} usuario={usuario} syncStatus={syncStatus} ultimoBackup={ultimoBackup} tema={tema} setTema={setTema} onEditar={abrirEdicao} />}
+        {aba === "inicio" && <AbaInicio atendimentos={atendimentos} usuario={usuario} syncStatus={syncStatus} onRegistrar={() => setRegistrar({ data: today() })} onEditar={abrirEdicao} onTentarSync={tentarSync} onAjustes={() => abrirAjustes()} eventos={eventos} gcal={gcal} onConectar={conectarAgenda} onAtualizarAgenda={carregarEventos} onRegistrarEvento={registrarEvento} onVerAgenda={() => irPara("agenda")} />}
+        {aba === "agenda" && <AbaAgenda atendimentos={atendimentos} eventos={eventos} gcal={gcal} onConectar={conectarAgenda} onAtualizar={carregarEventos} onEditar={abrirEdicao} onLancar={(data) => setRegistrar({ data })} onRegistrarEvento={registrarEvento} onAjustes={() => abrirAjustes()} />}
+        {aba === "previsao" && <AbaPrevisao atendimentos={atendimentos} eventos={eventos} gcal={gcal} meta={meta} onConectar={conectarAgenda} onAtualizar={carregarEventos} onRegistrarEvento={registrarEvento} onAjustes={() => abrirAjustes()} onMeta={() => abrirAjustes("meta")} />}
+        {aba === "relatorios" && <AbaRelatorios atendimentos={atendimentos} onRegistrar={() => setRegistrar({ data: today() })} onAjustes={() => abrirAjustes()} />}
+        {aba === "ajustes" && <AbaAjustes key={ajustesSub || "main"} servicos={servicos} salvarServicos={salvarServicos} atendimentos={atendimentos} salvarAtendimentos={salvarAtendimentos} onLogout={logout} usuario={usuario} syncStatus={syncStatus} ultimoBackup={ultimoBackup} tema={tema} setTema={setTema} onEditar={abrirEdicao} subInicial={ajustesSub} onVoltarInicio={() => irPara(ajustesSub === "meta" ? "previsao" : "inicio")} gcal={gcal} agendaId={agendaId} meta={meta} onSalvarConfig={salvarConfig} onConectarAgenda={conectarAgenda} onDesconectarAgenda={desconectarAgenda} />}
       </main>
 
       <nav className="tabbar" aria-label="Menu">
         <button className={"tab" + (aba === "inicio" ? " on" : "")} aria-current={aba === "inicio" ? "page" : undefined} onClick={() => irPara("inicio")}><Icon n="home" />Início</button>
         <button className={"tab" + (aba === "agenda" ? " on" : "")} aria-current={aba === "agenda" ? "page" : undefined} onClick={() => irPara("agenda")}><Icon n="cal" />Agenda</button>
         <button className="tab-plus" onClick={() => setRegistrar({ data: today() })} aria-label="Registrar atendimento"><span><Icon n="plus" /></span></button>
+        <button className={"tab" + (aba === "previsao" ? " on" : "")} aria-current={aba === "previsao" ? "page" : undefined} onClick={() => irPara("previsao")}><Icon n="trend" />Previsão</button>
         <button className={"tab" + (aba === "relatorios" ? " on" : "")} aria-current={aba === "relatorios" ? "page" : undefined} onClick={() => irPara("relatorios")}><Icon n="chart" />Relatórios</button>
-        <button className={"tab" + (aba === "ajustes" ? " on" : "")} aria-current={aba === "ajustes" ? "page" : undefined} onClick={() => irPara("ajustes")}><Icon n="gear" />Ajustes</button>
       </nav>
 
-      {registrar && <RegistrarSheet servicos={servicos} data={registrar.data} onClose={() => setRegistrar(null)} onSalvar={(itens) => registrarItens(itens, registrar.data)} />}
+      {registrar && <RegistrarSheet servicos={servicos} data={registrar.data} pre={registrar.pre} onClose={() => setRegistrar(null)} onSalvar={(itens) => registrarItens(itens, registrar.data)} />}
       {edicao && <EditarSheet a={edicao.a} comData={edicao.comData} comServico={edicao.comServico} onClose={() => setEdicao(null)} onSalvar={salvarEdicao} onExcluir={excluirEdicao} />}
     </div>
   );
@@ -1412,7 +2030,7 @@ export default function App() {
       {conteudo}
       {toastState && (
         <div className="toast" key={toastState.k} role="status" aria-live="polite">
-          <span className="t-ic"><Icon n={toastState.icone || "check"} className="i i-sm" style={{ strokeWidth:3 }} /></span>
+          <span className={"t-ic" + (toastState.erro ? " err" : "")}><Icon n={toastState.icone || "check"} className="i i-sm" style={{ strokeWidth:3 }} /></span>
           <span className="t-msg">{toastState.msg}</span>
           {toastState.acao && <button onClick={() => { const fn = toastState.acao.fn; setToastState(null); fn(); }}>{toastState.acao.label}</button>}
         </div>
