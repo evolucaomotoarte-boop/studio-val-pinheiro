@@ -1,4 +1,5 @@
-import { useState, useEffect, useCallback, useRef } from "react";
+import { useState, useEffect, useCallback, useRef, createContext, useContext } from "react";
+import "./styles.css";
 
 const FIREBASE_CONFIG = {
   apiKey: "AIzaSyBgjUXCdX54VhFPzhPaxqYiQTeOs2npYRk",
@@ -9,35 +10,9 @@ const FIREBASE_CONFIG = {
   appId: "1:446821665199:web:a2da6cabec1c8cbb4e075a",
 };
 
-const C = {
-  cream:"#FAF6EE", gold:"#C8973A", goldLight:"#E8C97A", goldPale:"#F5E9C8",
-  brown:"#5C3A1E", brownLight:"#8B5E3C", rose:"#D4826A", rosePale:"#F9EDE8",
-  white:"#FFFFFF", gray:"#7A6A5A", grayLight:"#EDE8E0", success:"#7BAF7B", text:"#2E1E0E",
-};
-
-const S = {
-  app:{ minHeight:"100vh", background:`linear-gradient(160deg,${C.cream} 0%,#F0EAD8 100%)`, fontFamily:"'Georgia','Times New Roman',serif", color:C.text, maxWidth:480, margin:"0 auto", position:"relative" },
-  header:{ background:`linear-gradient(135deg,${C.brown} 0%,${C.brownLight} 100%)`, padding:"18px 20px 14px", color:C.cream, textAlign:"center", position:"sticky", top:0, zIndex:100, boxShadow:"0 2px 12px rgba(92,58,30,0.3)" },
-  logoTitle:{ fontSize:21, letterSpacing:3, fontWeight:"normal", margin:0, color:C.goldLight, fontStyle:"italic" },
-  logoSub:{ fontSize:10, letterSpacing:4, color:C.cream, opacity:0.8, margin:"4px 0 0", textTransform:"uppercase" },
-  nav:{ display:"flex", background:C.brown, borderTop:`1px solid rgba(200,151,58,0.3)` },
-  navBtn:(active)=>({ flex:1, padding:"10px 4px", border:"none", background:active?`rgba(200,151,58,0.25)`:"transparent", color:active?C.goldLight:"rgba(250,246,238,0.6)", fontSize:9, letterSpacing:1, textTransform:"uppercase", cursor:"pointer", display:"flex", flexDirection:"column", alignItems:"center", gap:3, borderBottom:active?`2px solid ${C.gold}`:"2px solid transparent", transition:"all 0.2s", fontFamily:"inherit" }),
-  card:{ background:C.white, borderRadius:16, padding:20, margin:"16px 16px 0", boxShadow:"0 2px 16px rgba(92,58,30,0.08)", border:`1px solid ${C.grayLight}` },
-  cardGold:{ background:`linear-gradient(135deg,${C.brown} 0%,${C.brownLight} 100%)`, borderRadius:16, padding:20, margin:"16px 16px 0", boxShadow:"0 4px 20px rgba(92,58,30,0.2)" },
-  sectionTitle:{ fontSize:11, letterSpacing:3, textTransform:"uppercase", color:C.gold, margin:"0 0 14px", fontStyle:"normal" },
-  bigValue:{ fontSize:38, fontWeight:"bold", color:C.goldLight, margin:0, lineHeight:1, fontStyle:"italic", textShadow:"0 1px 4px rgba(0,0,0,0.2)" },
-  pill:(active)=>({ padding:"8px 16px", borderRadius:20, border:`1.5px solid ${active?C.gold:C.grayLight}`, background:active?C.goldPale:C.white, color:active?C.brown:C.gray, fontSize:13, cursor:"pointer", fontFamily:"inherit", transition:"all 0.2s", whiteSpace:"nowrap" }),
-  btn:{
-    primary:{ background:`linear-gradient(135deg,${C.gold} 0%,${C.brownLight} 100%)`, color:C.white, border:"none", borderRadius:12, padding:"14px 28px", fontSize:15, letterSpacing:1, cursor:"pointer", fontFamily:"inherit", fontStyle:"italic", width:"100%", boxShadow:"0 4px 16px rgba(200,151,58,0.4)" },
-    ghost:{ background:"transparent", color:C.brownLight, border:`1.5px solid ${C.grayLight}`, borderRadius:12, padding:"12px 20px", fontSize:13, cursor:"pointer", fontFamily:"inherit" },
-    google:{ background:C.white, color:"#444", border:"1.5px solid #DDD", borderRadius:12, padding:"14px 20px", fontSize:14, cursor:"pointer", fontFamily:"inherit", width:"100%", display:"flex", alignItems:"center", justifyContent:"center", gap:12, boxShadow:"0 2px 8px rgba(0,0,0,0.08)" },
-  },
-  input:{ width:"100%", padding:"12px 14px", borderRadius:10, border:`1.5px solid ${C.grayLight}`, background:C.cream, fontSize:15, fontFamily:"inherit", color:C.text, outline:"none", boxSizing:"border-box" },
-  label:{ fontSize:11, letterSpacing:2, textTransform:"uppercase", color:C.gray, display:"block", marginBottom:6 },
-  divider:{ height:1, background:C.grayLight, margin:"16px 0" },
-  valor:{ fontSize:22, fontWeight:"bold", color:C.brown, fontStyle:"italic" },
-  valorGold:{ fontSize:22, fontWeight:"bold", color:C.gold, fontStyle:"italic" },
-};
+// Versão da tabela de preços. Ao trocar este valor, os preços padrão são aplicados
+// uma única vez; depois disso as edições feitas no app são mantidas.
+const TABELA_VERSAO = "2027";
 
 const SERVICOS_PADRAO = [
   // Básicos — Tabela 2027
@@ -114,27 +89,42 @@ function palavraDoDia() {
   return PALAVRAS[idx];
 }
 
+// ── FORMATAÇÃO E DATAS ───────────────────────────────────────────────────────
 const fmt = (v) => `R$ ${Number(v).toLocaleString("pt-BR",{minimumFractionDigits:2})}`;
 const fmtCompact = (v) => `R$ ${Number(v).toLocaleString("pt-BR",{minimumFractionDigits:0,maximumFractionDigits:0})}`;
+const fmtV = (v) => Number.isInteger(Number(v)) ? fmtCompact(v) : fmt(v);
+const fmtK = (v) => v >= 1000 ? `${(v/1000).toLocaleString("pt-BR",{maximumFractionDigits:1})}k` : String(Math.round(v));
+const lerValor = (s) => parseFloat(String(s).replace(",", "."));
 
-// FIX: usar data local sem conversão UTC
-function today() {
-  const d = new Date();
+// Data local (sem conversão UTC, para não virar o dia no fuso de Brasília)
+function isoLocal(d) {
   return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`;
 }
-function dateLabel(s) {
-  const [y,m,d] = s.split("-").map(Number);
-  const dt = new Date(y, m-1, d);
-  return dt.toLocaleDateString("pt-BR",{weekday:"long",day:"numeric",month:"long"});
-}
-function dateLabelShort(s) {
-  const [y,m,d] = s.split("-").map(Number);
-  const dt = new Date(y, m-1, d);
-  return dt.toLocaleDateString("pt-BR",{day:"numeric",month:"short"});
-}
+function today() { return isoLocal(new Date()); }
 
 const MESES = ["Janeiro","Fevereiro","Março","Abril","Maio","Junho","Julho","Agosto","Setembro","Outubro","Novembro","Dezembro"];
-const DIAS_SEMANA = ["Dom","Seg","Ter","Qua","Qui","Sex","Sáb"];
+const MESES_CURTOS = ["jan","fev","mar","abr","mai","jun","jul","ago","set","out","nov","dez"];
+const DIAS_LONGOS = ["Domingo","Segunda","Terça","Quarta","Quinta","Sexta","Sábado"];
+const DIAS_LETRA = ["D","S","T","Q","Q","S","S"];
+
+function diaLabel(s) {
+  const [y,m,d] = s.split("-").map(Number);
+  const dt = new Date(y, m-1, d);
+  return `${DIAS_LONGOS[dt.getDay()]}, ${d} de ${MESES_CURTOS[m-1]}`;
+}
+function diaCurto(s) {
+  const [, m, d] = s.split("-").map(Number);
+  return `${d} de ${MESES_CURTOS[m-1]}`;
+}
+function inicioDaSemana(base = new Date()) {
+  const d = new Date(base); const day = d.getDay();
+  d.setDate(d.getDate() - (day === 0 ? 6 : day - 1));
+  return d;
+}
+function saudacao() {
+  const h = new Date().getHours();
+  return h < 12 ? "Bom dia" : h < 18 ? "Boa tarde" : "Boa noite";
+}
 
 function useLocalStorage(key, initial) {
   const [val, setVal] = useState(() => {
@@ -144,9 +134,63 @@ function useLocalStorage(key, initial) {
   return [val, save];
 }
 
+// ── ÍCONES ───────────────────────────────────────────────────────────────────
+const ICONS = {
+  home:'<path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/>',
+  cal:'<rect x="3" y="4.5" width="18" height="16.5" rx="2.5"/><path d="M3 9.5h18M8 2.5v4M16 2.5v4"/>',
+  plus:'<path d="M12 5v14M5 12h14"/>',
+  chart:'<path d="M5 20V11M12 20V5M19 20v-6"/>',
+  gear:'<path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1"/><circle cx="15" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="18" r="2"/>',
+  check:'<path d="M5 12.5l4.5 4.5L19 7.5"/>',
+  x:'<path d="M6 6l12 12M18 6 6 18"/>',
+  trash:'<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>',
+  edit:'<path d="M4 20h4L19 9l-4-4L4 16z"/>',
+  down:'<path d="M12 4v12M6 10l6 6 6-6M4 20h16"/>',
+  up:'<path d="M12 20V8M6 14l6-6 6 6M4 4h16"/>',
+  alert:'<path d="M12 3.5 2.5 20h19z"/><path d="M12 10v4M12 17h.01"/>',
+  wifioff:'<path d="M3 3l18 18M8.5 16.5a5 5 0 0 1 7 0M5 12.5a10 10 0 0 1 4-2.3M19 12.5a10 10 0 0 0-3.2-2M2 8.8A15 15 0 0 1 6 6.6M22 8.8a15 15 0 0 0-9-3.6M12 20h.01"/>',
+  sun:'<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',
+  moon:'<path d="M20 14.5A8 8 0 0 1 9.5 4 8 8 0 1 0 20 14.5z"/>',
+  chev:'<path d="M9 6l6 6-6 6"/>',
+  back:'<path d="M15 6l-6 6 6 6"/>',
+  clock:'<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+  cloud:'<path d="M7 18a5 5 0 1 1 1-9.9A6 6 0 0 1 19 10a4 4 0 0 1-1 8z"/><path d="M9.5 13.5l2 2 3.5-3.5"/>',
+  refresh:'<path d="M20 11a8 8 0 0 0-14.9-3M4 13a8 8 0 0 0 14.9 3"/><path d="M4 4v4h4M20 20v-4h-4"/>',
+  bolt:'<path d="M13 2 4 14h7l-1 8 9-12h-7z"/>',
+  card:'<rect x="2.5" y="5" width="19" height="14" rx="2.5"/><path d="M2.5 10h19M6 15h4"/>',
+  cash:'<rect x="2.5" y="6" width="19" height="12" rx="2"/><circle cx="12" cy="12" r="2.5"/><path d="M6 9.5v.01M18 14.5v.01"/>',
+  book:'<path d="M5 4.5A1.5 1.5 0 0 1 6.5 3H19v15H6.5A1.5 1.5 0 0 0 5 19.5z"/><path d="M5 19.5A1.5 1.5 0 0 0 6.5 21H19"/>',
+  cart:'<path d="M3 4h2l2.4 11.2a1 1 0 0 0 1 .8h8.9a1 1 0 0 0 1-.8L20 8H6"/><circle cx="9" cy="20" r="1.3"/><circle cx="17" cy="20" r="1.3"/>',
+  list:'<path d="M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01"/>',
+  tag:'<path d="M3 12V4a1 1 0 0 1 1-1h8l9 9-9 9z"/><circle cx="7.5" cy="7.5" r="1.5"/>',
+  shield:'<path d="M12 3 4 6v6c0 4.5 3.4 8.3 8 9 4.6-.7 8-4.5 8-9V6z"/><path d="M9 12l2 2 4-4"/>',
+  search:'<circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/>',
+  logout:'<path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3M10 17l-5-5 5-5M5 12h11"/>',
+  star:'<path d="M12 3l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1-4.4-4.3 6.1-.9z"/>',
+};
+function Icon({ n, className = "i", style }) {
+  return <svg className={className} style={style} viewBox="0 0 24 24" aria-hidden="true" dangerouslySetInnerHTML={{ __html: ICONS[n] || "" }} />;
+}
+
+function Money({ v, cents = true, className = "", style }) {
+  const [int, dec] = (Number(v) || 0).toLocaleString("pt-BR", { minimumFractionDigits:2, maximumFractionDigits:2 }).split(",");
+  return <span className={"num " + className} style={style}><span className="cur">R$</span>{int}{cents && <span className="cents">,{dec}</span>}</span>;
+}
+
+const PAG = {
+  PIX:      { ic:"bolt", cls:"ic-ok",   cor:"var(--success)" },
+  "Cartão": { ic:"card", cls:"ic-pri",  cor:"var(--primary)" },
+  Dinheiro: { ic:"cash", cls:"ic-warn", cor:"var(--warning)" },
+};
+const pagInfo = (f) => PAG[f] || { ic:"list", cls:"", cor:"var(--text-3)" };
+
+// ── CONTEXTO DE INTERFACE (avisos e confirmações dentro do app) ─────────────
+const UI = createContext({ toast: () => {}, confirmar: async () => false });
+const useUI = () => useContext(UI);
+
 function GoogleIcon() {
   return (
-    <svg width="20" height="20" viewBox="0 0 48 48">
+    <svg width="20" height="20" viewBox="0 0 48 48" aria-hidden="true">
       <path fill="#FFC107" d="M43.611 20.083H42V20H24v8h11.303c-1.649 4.657-6.08 8-11.303 8-6.627 0-12-5.373-12-12s5.373-12 12-12c3.059 0 5.842 1.154 7.961 3.039l5.657-5.657C34.046 6.053 29.268 4 24 4 12.955 4 4 12.955 4 24s8.955 20 20 20 20-8.955 20-20c0-1.341-.138-2.65-.389-3.917z"/>
       <path fill="#FF3D00" d="m6.306 14.691 6.571 4.819C14.655 15.108 18.961 12 24 12c3.059 0 5.842 1.154 7.961 3.039l5.657-5.657C34.046 6.053 29.268 4 24 4 16.318 4 9.656 8.337 6.306 14.691z"/>
       <path fill="#4CAF50" d="M24 44c5.166 0 9.86-1.977 13.409-5.192l-6.19-5.238A11.91 11.91 0 0 1 24 36c-5.202 0-9.619-3.317-11.283-7.946l-6.522 5.025C9.505 39.556 16.227 44 24 44z"/>
@@ -155,579 +199,511 @@ function GoogleIcon() {
   );
 }
 
+// ── PAINEL QUE SOBE DE BAIXO ─────────────────────────────────────────────────
+function Sheet({ onClose, title, sub, children, footer, tall, steps }) {
+  const fechar = useRef(onClose);
+  fechar.current = onClose;
+  useEffect(() => {
+    const prev = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    const k = (e) => { if (e.key === "Escape") fechar.current(); };
+    window.addEventListener("keydown", k);
+    return () => { document.body.style.overflow = prev; window.removeEventListener("keydown", k); };
+  }, []);
+  return (
+    <>
+      <div className="scrim" onClick={onClose} />
+      <div className={"sheet" + (tall ? " tall" : "")} role="dialog" aria-modal="true" aria-label={title}>
+        <div className="grab" />
+        <div className="sheet-h">
+          <div style={{ minWidth:0 }}><h3>{title}</h3>{sub && <p>{sub}</p>}</div>
+          <button className="icon-btn" onClick={onClose} aria-label="Fechar"><Icon n="x" /></button>
+        </div>
+        {steps}
+        <div className="sheet-body">{children}</div>
+        {footer && <div className="sheet-foot">{footer}</div>}
+      </div>
+    </>
+  );
+}
+
+function ConfirmSheet({ titulo, texto, ok = "Confirmar", perigo, icone, onResposta }) {
+  useEffect(() => {
+    const k = (e) => { if (e.key === "Escape") onResposta(false); };
+    window.addEventListener("keydown", k);
+    return () => window.removeEventListener("keydown", k);
+  }, [onResposta]);
+  return (
+    <>
+      <div className="scrim" style={{ zIndex:50 }} onClick={() => onResposta(false)} />
+      <div className="sheet" style={{ zIndex:51 }} role="alertdialog" aria-modal="true" aria-label={titulo}>
+        <div className="grab" />
+        <div className="sheet-body" style={{ paddingTop:8, alignItems:"center", textAlign:"center" }}>
+          <div className={"ic-box " + (perigo ? "ic-err" : "ic-pri")} style={{ width:56, height:56, borderRadius:18 }}><Icon n={icone || (perigo ? "trash" : "alert")} className="i i-lg" /></div>
+          <h3 style={{ fontSize:20, fontWeight:800 }}>{titulo}</h3>
+          {texto && <p style={{ color:"var(--text-2)", fontSize:15, whiteSpace:"pre-line", maxWidth:"34ch" }}>{texto}</p>}
+        </div>
+        <div className="sheet-foot" style={{ flexDirection:"column", borderTop:0 }}>
+          <button className={"btn btn-lg btn-block " + (perigo ? "btn-danger" : "btn-primary")} onClick={() => onResposta(true)} autoFocus>{ok}</button>
+          <button className="btn btn-lg btn-block btn-secondary" onClick={() => onResposta(false)}>Cancelar</button>
+        </div>
+      </div>
+    </>
+  );
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// LOGIN
+// ══════════════════════════════════════════════════════════════════════════════
 function TelaLogin({ onLogin, firebaseReady, firebaseError }) {
   const [loading, setLoading] = useState(false);
   const [erro, setErro] = useState("");
   const palavra = palavraDoDia();
 
   async function entrarComGoogle() {
-    if (!firebaseReady) { setErro("Firebase não configurado."); return; }
+    if (!firebaseReady) { setErro("Não foi possível conectar. Verifique a internet e tente de novo."); return; }
     setLoading(true); setErro("");
-    try { await onLogin(); } catch(e) { setErro("Erro ao entrar: " + e.message); } finally { setLoading(false); }
+    try { await onLogin(); } catch(e) { setErro("Não deu para entrar: " + e.message); } finally { setLoading(false); }
   }
 
   return (
-    <div style={{ minHeight:"100vh", background:`linear-gradient(160deg,${C.cream} 0%,#F0EAD8 100%)`, display:"flex", flexDirection:"column", alignItems:"center", justifyContent:"center", padding:24, fontFamily:"'Georgia',serif" }}>
-      <div style={{ textAlign:"center", marginBottom:36 }}>
-        <div style={{ width:80, height:80, background:`linear-gradient(135deg,${C.brown},${C.brownLight})`, borderRadius:"50%", display:"flex", alignItems:"center", justifyContent:"center", margin:"0 auto 20px", boxShadow:"0 8px 24px rgba(92,58,30,0.3)" }}>
-          <span style={{ fontSize:32 }}>💅</span>
+    <main className="login">
+      <div style={{ display:"grid", gap:16, justifyItems:"start" }}>
+        <div className="mark">VP</div>
+        <div>
+          <h1 style={{ fontSize:30, fontWeight:800 }}>Studio Val Pinheiro</h1>
+          <p style={{ color:"var(--text-2)", fontSize:16, marginTop:6 }}>Faturamento do studio, simples e seguro na nuvem.</p>
         </div>
-        <h1 style={{ fontSize:28, fontStyle:"italic", color:C.brown, margin:"0 0 8px", fontWeight:"normal" }}>Studio Val Pinheiro</h1>
-        <p style={{ fontSize:11, letterSpacing:4, textTransform:"uppercase", color:C.gray, margin:0 }}>Controle de Faturamento</p>
       </div>
-
-      <div style={{ background:C.white, borderRadius:16, padding:20, marginBottom:20, width:"100%", maxWidth:360, border:`1px solid ${C.goldPale}` }}>
-        <p style={{ fontSize:10, letterSpacing:2, textTransform:"uppercase", color:C.gold, margin:"0 0 10px" }}>✦ Palavra do dia</p>
-        <p style={{ fontSize:14, color:C.brown, lineHeight:1.7, fontStyle:"italic", margin:"0 0 8px" }}>{palavra.texto}</p>
-        <p style={{ fontSize:11, color:C.gray, margin:0, textAlign:"right" }}>{palavra.ref}</p>
+      <div className="palavra">
+        <small><Icon n="book" className="i i-sm" />Palavra do dia</small>
+        <p>{palavra.texto}</p>
+        <cite>{palavra.ref}</cite>
       </div>
-
-      <div style={{ background:C.white, borderRadius:20, padding:28, width:"100%", maxWidth:360, boxShadow:"0 8px 32px rgba(92,58,30,0.12)" }}>
-        <p style={{ textAlign:"center", color:C.gray, fontSize:14, lineHeight:1.7, marginTop:0, marginBottom:24 }}>Entre com sua conta Google para salvar seus dados na nuvem com segurança.</p>
-        {firebaseError && <div style={{ background:"#FFF3E0", border:"1px solid #FFB74D", borderRadius:10, padding:14, marginBottom:16, fontSize:13, color:"#E65100" }}>⚠️ {firebaseError}</div>}
-        <button style={S.btn.google} onClick={entrarComGoogle} disabled={loading}>
-          {loading ? <span>Entrando...</span> : <><GoogleIcon /> Entrar com Google</>}
+      <div style={{ display:"grid", gap:12 }}>
+        {firebaseError && <div className="banner bn-warn"><Icon n="wifioff" /><span>{firebaseError}</span></div>}
+        <button className="btn btn-secondary btn-lg btn-block" style={{ boxShadow:"var(--shadow-sm)" }} onClick={entrarComGoogle} disabled={loading} aria-busy={loading}>
+          {loading ? <><span className="spin" />Entrando…</> : <><GoogleIcon />Entrar com Google</>}
         </button>
-        {erro && <p style={{ color:"#C0392B", fontSize:13, textAlign:"center", marginTop:14 }}>{erro}</p>}
+        {erro && <p className="help err" style={{ justifyContent:"center" }}><Icon n="alert" className="i i-sm" />{erro}</p>}
+        <p style={{ textAlign:"center", fontSize:13, color:"var(--text-3)" }}>Seus dados ficam salvos na sua conta Google.</p>
+      </div>
+    </main>
+  );
+}
+
+function TelaCarregando() {
+  return (
+    <div className="app">
+      <div className="page" aria-busy="true" aria-label="Carregando">
+        <div className="page-head"><div className="ph-main" style={{ display:"grid", gap:8 }}><div className="skel" style={{ height:26, width:170 }} /><div className="skel" style={{ height:14, width:120 }} /></div></div>
+        <div className="skel" style={{ height:190, borderRadius:24 }} />
+        <div className="skel" style={{ height:56, borderRadius:16 }} />
+        <div className="card" style={{ padding:16, display:"grid", gap:16 }}>
+          {[70, 55, 62].map((w, i) => (
+            <div key={i} style={{ display:"flex", gap:12, alignItems:"center" }}>
+              <div className="skel" style={{ width:40, height:40, borderRadius:12 }} />
+              <div style={{ flex:1, display:"grid", gap:6 }}><div className="skel" style={{ height:14, width:w + "%" }} /><div className="skel" style={{ height:12, width:"40%" }} /></div>
+            </div>
+          ))}
+        </div>
       </div>
     </div>
   );
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
-// ABA INÍCIO
+// REGISTRAR ATENDIMENTO (hoje ou dia passado) — com lista para salvar vários
 // ══════════════════════════════════════════════════════════════════════════════
-function AbaInicio({ atendimentos, salvar, servicos, usuario }) {
-  const [etapa, setEtapa] = useState(1);
-  const [selServico, setSelServico] = useState(null);
-  const [precoEditado, setPrecoEditado] = useState("");
-  const [obs, setObs] = useState("");
-  const [nomeCliente, setNomeCliente] = useState("");
-  const [formaPag, setFormaPag] = useState("PIX");
-  const [sucesso, setSucesso] = useState(false);
-  const [cat, setCat] = useState("Básicos");
-  const [editandoId, setEditandoId] = useState(null);
-  const [editForm, setEditForm] = useState({});
-  const [carrinho, setCarrinho] = useState([]);
-  const [qtdSalvas, setQtdSalvas] = useState(0);
-
+function RegistrarSheet({ servicos, data, onClose, onSalvar }) {
+  const { confirmar } = useUI();
+  const ehHoje = data === today();
   const cats = [...new Set(servicos.map(s => s.categoria))];
-  const hj = today();
-  const atendHoje = atendimentos.filter(a => a.data === hj);
-  const totalHoje = atendHoje.reduce((s,a) => s+a.valor, 0);
+  const [etapa, setEtapa] = useState(1);
+  const [cat, setCat] = useState(cats[0] || "Básicos");
+  const [sel, setSel] = useState(null);
+  const [valor, setValor] = useState("");
+  const [pag, setPag] = useState("PIX");
+  const [cliente, setCliente] = useState("");
+  const [obs, setObs] = useState("");
+  const [erro, setErro] = useState("");
+  const [carrinho, setCarrinho] = useState([]);
+  const valorRef = useRef(null);
 
-  // últimos 3 dias (exceto hoje)
-  function diasAnteriores() {
-    const dias = [];
-    for (let i = 1; i <= 3; i++) {
-      const d = new Date(); d.setDate(d.getDate() - i);
-      const s = `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`;
-      const lista = atendimentos.filter(a => a.data === s);
-      dias.push({ data:s, lista, total:lista.reduce((x,a)=>x+a.valor,0) });
+  const totalCarrinho = carrinho.reduce((s, i) => s + i.valor, 0);
+  const valorAtual = lerValor(valor) || 0;
+
+  function escolher(sv) {
+    setSel(sv); setValor(sv.preco > 0 ? String(sv.preco) : ""); setErro(""); setEtapa(2);
+  }
+  function montarItem() {
+    const v = lerValor(valor);
+    if (!v || v <= 0) { setErro("Informe um valor maior que zero"); valorRef.current && valorRef.current.focus(); return null; }
+    return { tempId: Date.now() + Math.random(), servicoId: sel.id, servicoNome: sel.nome, valor: v, cliente: cliente.trim(), obs: obs.trim(), categoria: sel.categoria, formaPagamento: pag };
+  }
+  function limpar() { setEtapa(1); setSel(null); setValor(""); setObs(""); setCliente(""); setPag("PIX"); setErro(""); }
+  function adicionarOutro() { const it = montarItem(); if (!it) return; setCarrinho(c => [...c, it]); limpar(); }
+  function salvarTudo(incluirAtual) {
+    const itens = [...carrinho];
+    if (incluirAtual) { const it = montarItem(); if (!it) return; itens.push(it); }
+    if (!itens.length) return;
+    onSalvar(itens.map(({ tempId, ...resto }) => resto));
+  }
+  async function fechar() {
+    const pendentes = carrinho.length + (etapa === 2 ? 1 : 0);
+    if (carrinho.length > 0) {
+      const ok = await confirmar({ titulo:"Descartar sem salvar?", texto:`${pendentes} atendimento${pendentes > 1 ? "s" : ""} ainda não ${pendentes > 1 ? "foram salvos" : "foi salvo"}.`, ok:"Descartar", perigo:true });
+      if (!ok) return;
     }
-    return dias;
+    onClose();
   }
 
-  const palavra = palavraDoDia();
+  const titulo = ehHoje ? "Novo atendimento" : `Lançar em ${diaCurto(data)}`;
+  const sub = etapa === 1 ? "Passo 1 de 2 · Escolha o serviço" : "Passo 2 de 2 · Valor e pagamento";
 
-  function selecionarServico(sv) {
-    setSelServico(sv);
-    setPrecoEditado(sv.preco === 0 ? "" : String(sv.preco));
-    setEtapa(2);
-  }
-
-  function adicionarAoCarrinho() {
-    const valor = parseFloat(String(precoEditado).replace(",","."));
-    if (!valor || valor <= 0) { alert("Informe um valor válido."); return; }
-    const item = {
-      tempId: Date.now()+Math.random(),
-      servicoId:selServico.id, servicoNome:selServico.nome,
-      valor, cliente:nomeCliente.trim(), obs:obs.trim(),
-      categoria:selServico.categoria, formaPagamento:formaPag
-    };
-    setCarrinho(prev => [...prev, item]);
-    setEtapa(1); setSelServico(null); setPrecoEditado(""); setObs(""); setNomeCliente(""); setFormaPag("PIX");
-  }
-
-  function removerDoCarrinho(tempId) {
-    setCarrinho(prev => prev.filter(i => i.tempId !== tempId));
-  }
-
-  function confirmarCarrinho() {
-    if (carrinho.length === 0) return;
-    const novos = carrinho.map((item,i) => ({
-      id: Date.now()+i, data:hj, ...item
-    })).map(({tempId, ...rest}) => rest);
-    salvar([...novos, ...atendimentos]);
-    setQtdSalvas(novos.length);
-    setCarrinho([]);
-    setSucesso(true);
-    setTimeout(() => { setSucesso(false); setEtapa(1); }, 2200);
-  }
-
-  function iniciarEdicao(a) {
-    setEditandoId(a.id);
-    setEditForm({ servicoNome:a.servicoNome, valor:String(a.valor), formaPagamento:a.formaPagamento||"PIX", cliente:a.cliente||"", obs:a.obs||"" });
-  }
-
-  function salvarEdicao(id) {
-    const valor = parseFloat(String(editForm.valor).replace(",","."));
-    if (!valor || valor <= 0) { alert("Valor inválido."); return; }
-    salvar(atendimentos.map(a => a.id===id ? {...a, valor, formaPagamento:editForm.formaPagamento, cliente:editForm.cliente, obs:editForm.obs} : a));
-    setEditandoId(null);
-  }
-
-  function excluir(id) {
-    if (!confirm("Excluir este atendimento?")) return;
-    salvar(atendimentos.filter(a => a.id !== id));
-  }
-
-  if (sucesso) return (
-    <div style={{ padding:60, textAlign:"center" }}>
-      <div style={{ fontSize:72, marginBottom:16 }}>✨</div>
-      <p style={{ color:C.success, fontSize:22, fontStyle:"italic", margin:"0 0 8px" }}>
-        {qtdSalvas>1 ? `${qtdSalvas} atendimentos registrados!` : "Registrado!"}
-      </p>
-      <p style={{ color:C.gray, fontSize:14, marginTop:8 }}>Tudo salvo com sucesso</p>
-    </div>
-  );
+  const footer = etapa === 1
+    ? (carrinho.length > 0 && (
+        <button className="btn btn-primary btn-lg btn-block" onClick={() => salvarTudo(false)}>
+          <Icon n="check" />Salvar {carrinho.length} · {fmtV(totalCarrinho)}
+        </button>
+      ))
+    : (
+      <>
+        <button className="btn btn-secondary" style={{ minHeight:56, padding:"0 16px" }} onClick={adicionarOutro} aria-label="Adicionar à lista e escolher outro serviço">
+          <Icon n="plus" /><Icon n="cart" />
+        </button>
+        <button className="btn btn-primary btn-lg" style={{ flex:1 }} onClick={() => salvarTudo(true)}>
+          <Icon n="check" />Salvar{carrinho.length ? ` ${carrinho.length + 1}` : ""} · {fmtV(totalCarrinho + valorAtual)}
+        </button>
+      </>
+    );
 
   return (
-    <div style={{ paddingBottom:100 }}>
-      {/* Palavra do dia */}
-      <div style={{ margin:"16px 16px 0", background:C.goldPale, borderRadius:14, padding:"14px 16px", border:`1px solid ${C.gold}30` }}>
-        <p style={{ fontSize:10, letterSpacing:2, textTransform:"uppercase", color:C.gold, margin:"0 0 6px" }}>✦ Palavra do dia</p>
-        <p style={{ fontSize:13, color:C.brown, lineHeight:1.7, fontStyle:"italic", margin:"0 0 6px" }}>{palavra.texto}</p>
-        <p style={{ fontSize:11, color:C.gray, margin:0, textAlign:"right" }}>{palavra.ref}</p>
-      </div>
-
-      {/* Card do dia */}
-      <div style={S.cardGold}>
-        <p style={{ ...S.sectionTitle, color:C.goldPale }}>
-          Hoje · {new Date().toLocaleDateString("pt-BR",{weekday:"long",day:"numeric",month:"long"})}
-        </p>
-        <p style={S.bigValue}>{fmt(totalHoje)}</p>
-        <div style={{ display:"flex", gap:24, marginTop:12 }}>
-          <div>
-            <p style={{ margin:0, color:C.goldPale, fontSize:10, letterSpacing:2, textTransform:"uppercase" }}>Atendimentos</p>
-            <p style={{ margin:0, color:C.cream, fontSize:28, fontStyle:"italic", fontWeight:"bold" }}>{atendHoje.length}</p>
-          </div>
-          <div>
-            <p style={{ margin:0, color:C.goldPale, fontSize:10, letterSpacing:2, textTransform:"uppercase" }}>Ticket médio</p>
-            <p style={{ margin:0, color:C.cream, fontSize:22, fontStyle:"italic" }}>{atendHoje.length ? fmt(totalHoje/atendHoje.length) : "–"}</p>
-          </div>
-        </div>
-      </div>
-
-      {/* Carrinho de atendimentos pendentes */}
-      {carrinho.length > 0 && etapa === 1 && (
-        <div style={{ ...S.card, border:`2px solid ${C.gold}`, background:C.goldPale }}>
-          <div style={{ display:"flex", justifyContent:"space-between", alignItems:"center", marginBottom:10 }}>
-            <p style={{ ...S.sectionTitle, margin:0 }}>📝 Para registrar ({carrinho.length})</p>
-            <span style={{ ...S.valorGold, fontSize:20 }}>{fmt(carrinho.reduce((s,i)=>s+i.valor,0))}</span>
-          </div>
-          {carrinho.map(item => (
-            <div key={item.tempId} style={{ display:"flex", alignItems:"center", justifyContent:"space-between", padding:"9px 0", borderBottom:`1px solid rgba(200,151,58,0.25)` }}>
-              <div style={{ flex:1 }}>
-                <p style={{ margin:0, fontSize:14, color:C.text, fontWeight:"bold" }}>{item.servicoNome}</p>
-                <div style={{ display:"flex", gap:6, marginTop:3 }}>
-                  <span style={{ fontSize:11, background:C.white, color:C.brownLight, borderRadius:10, padding:"2px 8px" }}>{item.formaPagamento}</span>
-                  {item.cliente && <span style={{ fontSize:11, color:C.gray }}>{item.cliente}</span>}
-                </div>
-              </div>
-              <span style={{ ...S.valorGold, fontSize:16, marginRight:8 }}>{fmt(item.valor)}</span>
-              <button onClick={()=>removerDoCarrinho(item.tempId)} style={{ background:"none", border:"none", cursor:"pointer", color:"#C0392B", padding:4, fontSize:17 }}>🗑</button>
+    <Sheet onClose={fechar} title={titulo} sub={sub} tall footer={footer}
+      steps={<div className="steps"><span className="on" /><span className={etapa === 2 ? "on" : ""} /></div>}>
+      {carrinho.length > 0 && (
+        <div className="card" style={{ borderColor:"var(--primary)" }}>
+          <div className="card-h"><h3>Para salvar ({carrinho.length})</h3><span className="num" style={{ fontSize:17 }}>{fmtV(totalCarrinho)}</span></div>
+          {carrinho.map(it => (
+            <div className="row" key={it.tempId} style={{ minHeight:56 }}>
+              <div className="r-main"><b>{it.servicoNome}</b><small>{it.formaPagamento}{it.cliente ? ` · ${it.cliente}` : ""}</small></div>
+              <div className="r-val">{fmtV(it.valor)}</div>
+              <button className="icon-btn" style={{ background:"transparent", color:"var(--danger)" }} onClick={() => setCarrinho(c => c.filter(x => x.tempId !== it.tempId))} aria-label={`Tirar ${it.servicoNome} da lista`}><Icon n="trash" /></button>
             </div>
           ))}
-          <button style={{ ...S.btn.primary, marginTop:14 }} onClick={confirmarCarrinho}>
-            ✓ Salvar {carrinho.length} atendimento{carrinho.length>1?"s":""}
-          </button>
         </div>
       )}
 
       {etapa === 1 && (
         <>
-          <div style={{ ...S.card, paddingBottom:12 }}>
-            <p style={S.sectionTitle}>{carrinho.length>0 ? "Adicionar outro serviço" : "Novo atendimento"}</p>
-            <div style={{ display:"flex", gap:8, overflowX:"auto", paddingBottom:8 }}>
-              {cats.map(c => <button key={c} style={S.pill(cat===c)} onClick={()=>setCat(c)}>{c}</button>)}
-            </div>
+          <div className="chips" role="tablist" aria-label="Categorias">
+            {cats.map(c => <button key={c} role="tab" aria-selected={cat === c} className={"chip" + (cat === c ? " on" : "")} onClick={() => setCat(c)}>{c}</button>)}
           </div>
-          <div style={{ ...S.card, paddingTop:12 }}>
-            {servicos.filter(s=>s.categoria===cat).map(sv => (
-              <button key={sv.id} onClick={()=>selecionarServico(sv)} style={{ display:"flex", alignItems:"center", justifyContent:"space-between", width:"100%", padding:"14px 0", background:"none", border:"none", borderBottom:`1px solid ${C.grayLight}`, cursor:"pointer", fontFamily:"inherit", textAlign:"left" }}>
-                <span style={{ color:C.text, fontSize:15 }}>{sv.nome}</span>
-                <span style={{ color:sv.precoLivre?C.gray:C.gold, fontSize:16, fontStyle:"italic", fontWeight:"bold", minWidth:80, textAlign:"right" }}>
-                  {sv.precoLivre ? "variável" : sv.precoEditavel ? `${fmt(sv.preco)} ✎` : fmt(sv.preco)}
-                </span>
+          <div className="card">
+            {servicos.filter(s => s.categoria === cat).map(sv => (
+              <button className="row" key={sv.id} onClick={() => escolher(sv)}>
+                <div className="r-main"><b>{sv.nome}</b>{sv.precoEditavel && <small>Valor ajustável</small>}</div>
+                <div className="r-val" style={sv.precoLivre ? { color:"var(--text-3)", fontWeight:600, fontSize:14 } : undefined}>{sv.precoLivre ? "você define" : fmtV(sv.preco)}</div>
+                <Icon n="chev" className="i chev" />
               </button>
             ))}
           </div>
         </>
       )}
 
-      {etapa === 2 && selServico && (
-        <div style={S.card}>
-          <button onClick={()=>setEtapa(1)} style={{ ...S.btn.ghost, marginBottom:16, width:"auto", padding:"8px 16px", fontSize:12 }}>← Voltar</button>
-          <p style={S.sectionTitle}>Confirmar atendimento</p>
-          <p style={{ fontStyle:"italic", fontSize:17, color:C.brown, margin:"0 0 20px" }}>{selServico.nome}</p>
-
-          <label style={S.label}>Valor (R$)</label>
-          <input style={{ ...S.input, fontSize:26, color:C.gold, fontStyle:"italic", fontWeight:"bold", marginBottom:20 }} type="number" value={precoEditado} onChange={e=>setPrecoEditado(e.target.value)} placeholder="0,00" inputMode="decimal" autoFocus />
-
-          <label style={S.label}>Forma de pagamento</label>
-          <div style={{ display:"flex", gap:8, marginBottom:20 }}>
-            {FORMAS_PAGAMENTO.map(f => (
-              <button key={f} onClick={()=>setFormaPag(f)} style={{ ...S.pill(formaPag===f), flex:1, textAlign:"center" }}>{f}</button>
-            ))}
+      {etapa === 2 && sel && (
+        <>
+          <div className="row sel" style={{ borderRadius:14, border:0, minHeight:56 }}>
+            <div className="r-main"><b>{sel.nome}</b><small>{sel.categoria}</small></div>
+            <button className="link" onClick={() => { setEtapa(1); setErro(""); }}>Trocar</button>
           </div>
+          <div className="field">
+            <label htmlFor="reg-valor">Valor</label>
+            <div className={"input money-input" + (erro ? " error" : "")} onClick={() => valorRef.current && valorRef.current.focus()}>
+              <span>R$</span>
+              <input id="reg-valor" ref={valorRef} value={valor} onChange={e => { setValor(e.target.value); setErro(""); }} inputMode="decimal" placeholder="0" autoComplete="off" />
+            </div>
+            {erro ? <span className="help err"><Icon n="alert" className="i i-sm" />{erro}</span>
+                  : sel.preco > 0 && <span className="help">Preço da tabela. Toque para alterar.</span>}
+          </div>
+          <div className="field">
+            <span className="lbl">Forma de pagamento</span>
+            <div className="pay">
+              {FORMAS_PAGAMENTO.map(f => (
+                <button key={f} className={pag === f ? "on" : ""} aria-pressed={pag === f} onClick={() => setPag(f)}><Icon n={pagInfo(f).ic} />{f}</button>
+              ))}
+            </div>
+          </div>
+          <div className="field">
+            <label htmlFor="reg-cliente">Cliente (opcional)</label>
+            <input id="reg-cliente" className="input" value={cliente} onChange={e => setCliente(e.target.value)} placeholder="Nome da cliente ou aluna" autoComplete="off" />
+          </div>
+          <div className="field">
+            <label htmlFor="reg-obs">Observação (opcional)</label>
+            <input id="reg-obs" className="input" value={obs} onChange={e => setObs(e.target.value)} placeholder="Ex.: parcelado em 12x, nail art extra" autoComplete="off" />
+          </div>
+          <p className="help" style={{ justifyContent:"center", textAlign:"center" }}><Icon n="cart" className="i i-sm" />Atendeu mais de um serviço? Toque no carrinho para juntar antes de salvar.</p>
+        </>
+      )}
+    </Sheet>
+  );
+}
 
-          <label style={S.label}>Cliente (opcional)</label>
-          <input style={{ ...S.input, marginBottom:16 }} value={nomeCliente} onChange={e=>setNomeCliente(e.target.value)} placeholder="Nome da cliente / aluna" />
+// ══════════════════════════════════════════════════════════════════════════════
+// EDITAR ATENDIMENTO
+// ══════════════════════════════════════════════════════════════════════════════
+function EditarSheet({ a, comData, comServico, onClose, onSalvar, onExcluir }) {
+  const [f, setF] = useState({
+    servicoNome: a.servicoNome, valor: String(a.valor).replace(".", ","),
+    formaPagamento: a.formaPagamento || "PIX", cliente: a.cliente || "", obs: a.obs || "", data: a.data,
+  });
+  const [erro, setErro] = useState("");
+  const set = (k, v) => { setF(prev => ({ ...prev, [k]: v })); setErro(""); };
 
-          <label style={S.label}>Observação (opcional)</label>
-          <input style={{ ...S.input, marginBottom:24 }} value={obs} onChange={e=>setObs(e.target.value)} placeholder="Ex: parcelado em 12x, nail art extra..." />
+  function salvar() {
+    const valor = lerValor(f.valor);
+    if (!valor || valor <= 0) { setErro("valor"); return; }
+    if (comData && !f.data) { setErro("data"); return; }
+    const mud = { valor, formaPagamento: f.formaPagamento, cliente: f.cliente.trim(), obs: f.obs.trim() };
+    if (comServico && f.servicoNome.trim()) mud.servicoNome = f.servicoNome.trim();
+    if (comData) mud.data = f.data;
+    onSalvar(mud);
+  }
 
-          <button style={S.btn.primary} onClick={adicionarAoCarrinho}>
-            {carrinho.length>0 ? "+ Adicionar à lista" : "+ Adicionar e continuar"}
-          </button>
-          <p style={{ textAlign:"center", fontSize:12, color:C.gray, fontStyle:"italic", margin:"12px 0 0" }}>
-            Você pode adicionar vários atendimentos antes de salvar tudo de uma vez
-          </p>
+  return (
+    <Sheet onClose={onClose} title="Editar atendimento" sub={`${diaLabel(a.data)}${a.cliente ? " · " + a.cliente : ""}`}
+      footer={<>
+        <button className="btn btn-danger-soft" style={{ minHeight:56 }} onClick={onExcluir} aria-label="Excluir atendimento"><Icon n="trash" /></button>
+        <button className="btn btn-primary btn-lg" style={{ flex:1 }} onClick={salvar}><Icon n="check" />Salvar alterações</button>
+      </>}>
+      {comServico
+        ? <div className="field"><label htmlFor="ed-serv">Serviço</label><input id="ed-serv" className="input" value={f.servicoNome} onChange={e => set("servicoNome", e.target.value)} /></div>
+        : <div className="row sel" style={{ borderRadius:14, border:0, minHeight:56 }}><div className="r-main"><b>{a.servicoNome}</b><small>{a.categoria}</small></div></div>}
+      <div className="field">
+        <label htmlFor="ed-valor">Valor</label>
+        <div className={"input money-input" + (erro === "valor" ? " error" : "")}>
+          <span>R$</span><input id="ed-valor" value={f.valor} onChange={e => set("valor", e.target.value)} inputMode="decimal" autoComplete="off" />
+        </div>
+        {erro === "valor" && <span className="help err"><Icon n="alert" className="i i-sm" />Informe um valor maior que zero</span>}
+      </div>
+      <div className="field">
+        <span className="lbl">Forma de pagamento</span>
+        <div className="pay">
+          {FORMAS_PAGAMENTO.map(p => <button key={p} className={f.formaPagamento === p ? "on" : ""} aria-pressed={f.formaPagamento === p} onClick={() => set("formaPagamento", p)}><Icon n={pagInfo(p).ic} />{p}</button>)}
+        </div>
+      </div>
+      <div className="field"><label htmlFor="ed-cli">Cliente</label><input id="ed-cli" className="input" value={f.cliente} onChange={e => set("cliente", e.target.value)} placeholder="Nome da cliente ou aluna" /></div>
+      <div className="field"><label htmlFor="ed-obs">Observação</label><input id="ed-obs" className="input" value={f.obs} onChange={e => set("obs", e.target.value)} /></div>
+      {comData && (
+        <div className="field">
+          <label htmlFor="ed-data">Data do atendimento</label>
+          <input id="ed-data" className={"input" + (erro === "data" ? " error" : "")} type="date" value={f.data} max={today()} onChange={e => set("data", e.target.value)} />
+          {erro === "data" && <span className="help err"><Icon n="alert" className="i i-sm" />Escolha a data</span>}
         </div>
       )}
+    </Sheet>
+  );
+}
 
-      {/* Atendimentos de hoje editáveis */}
-      {atendHoje.length > 0 && etapa === 1 && (
-        <div style={S.card}>
-          <p style={S.sectionTitle}>Atendimentos de hoje</p>
-          {atendHoje.map(a => (
-            <div key={a.id} style={{ padding:"12px 0", borderBottom:`1px solid ${C.grayLight}` }}>
-              {editandoId === a.id ? (
-                <div style={{ background:C.cream, borderRadius:10, padding:12 }}>
-                  <label style={S.label}>Serviço</label>
-                  <p style={{ margin:"0 0 12px", fontSize:14, color:C.brown, fontStyle:"italic" }}>{a.servicoNome}</p>
-                  <label style={S.label}>Valor (R$)</label>
-                  <input style={{ ...S.input, fontSize:20, color:C.gold, fontWeight:"bold", marginBottom:12 }} type="number" value={editForm.valor} onChange={e=>setEditForm({...editForm,valor:e.target.value})} inputMode="decimal"/>
-                  <label style={S.label}>Forma de pagamento</label>
-                  <div style={{ display:"flex", gap:6, marginBottom:12 }}>
-                    {FORMAS_PAGAMENTO.map(f=>(
-                      <button key={f} onClick={()=>setEditForm({...editForm,formaPagamento:f})} style={{ ...S.pill(editForm.formaPagamento===f), flex:1, fontSize:12 }}>{f}</button>
-                    ))}
-                  </div>
-                  <label style={S.label}>Cliente</label>
-                  <input style={{ ...S.input, marginBottom:12 }} value={editForm.cliente} onChange={e=>setEditForm({...editForm,cliente:e.target.value})}/>
-                  <div style={{ display:"flex", gap:8, marginTop:4 }}>
-                    <button onClick={()=>salvarEdicao(a.id)} style={{ ...S.btn.primary, fontSize:13, padding:"10px" }}>✓ Salvar</button>
-                    <button onClick={()=>setEditandoId(null)} style={{ ...S.btn.ghost, padding:"10px 14px" }}>Cancelar</button>
-                  </div>
-                </div>
-              ) : (
-                <div style={{ display:"flex", alignItems:"flex-start", justifyContent:"space-between", gap:8 }}>
-                  <div style={{ flex:1 }}>
-                    <p style={{ margin:0, fontSize:15, color:C.text, fontWeight:"bold" }}>{a.servicoNome}</p>
-                    <div style={{ display:"flex", gap:8, marginTop:4, flexWrap:"wrap" }}>
-                      {a.formaPagamento && <span style={{ fontSize:11, background:C.goldPale, color:C.brownLight, borderRadius:10, padding:"2px 8px" }}>{a.formaPagamento}</span>}
-                      {a.cliente && <span style={{ fontSize:11, color:C.gray }}>{a.cliente}</span>}
-                    </div>
-                  </div>
-                  <span style={{ ...S.valorGold, fontSize:18 }}>{fmt(a.valor)}</span>
-                  <button onClick={()=>iniciarEdicao(a)} style={{ background:"none", border:"none", cursor:"pointer", color:C.gray, padding:4, fontSize:16 }}>✎</button>
-                  <button onClick={()=>excluir(a.id)} style={{ background:"none", border:"none", cursor:"pointer", color:"#C0392B", padding:4, fontSize:16 }}>🗑</button>
+// Linha de atendimento reaproveitada nas listas
+function LinhaAtendimento({ a, onClick, mostrarData }) {
+  const p = pagInfo(a.formaPagamento);
+  const detalhes = [a.cliente, a.formaPagamento, mostrarData ? diaCurto(a.data) : null].filter(Boolean).join(" · ");
+  return (
+    <button className="row" onClick={onClick}>
+      <div className={"ic-box " + p.cls}><Icon n={p.ic} /></div>
+      <div className="r-main"><b>{a.servicoNome}</b>{detalhes && <small>{detalhes}</small>}</div>
+      <div className="r-val">{fmtV(a.valor)}</div>
+    </button>
+  );
+}
+
+function SyncTag({ status, usuario }) {
+  const map = {
+    syncing: ["busy", "Salvando…"],
+    synced:  ["ok", "Sincronizado"],
+    error:   ["err", "Não sincronizou"],
+  };
+  const [cls, txt] = map[status] || (usuario ? ["ok", "Online"] : ["off", "Só neste celular"]);
+  return <span className={"sync " + cls} role="status">{txt}</span>;
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// ABA INÍCIO
+// ══════════════════════════════════════════════════════════════════════════════
+function AbaInicio({ atendimentos, usuario, syncStatus, onRegistrar, onEditar, onTentarSync }) {
+  const [aberto, setAberto] = useState(null);
+  const hj = today();
+  const atendHoje = atendimentos.filter(a => a.data === hj);
+  const totalHoje = atendHoje.reduce((s, a) => s + a.valor, 0);
+  const iniSemana = isoLocal(inicioDaSemana());
+  const totalSemana = atendimentos.filter(a => a.data >= iniSemana && a.data <= hj).reduce((s, a) => s + a.valor, 0);
+  const palavra = palavraDoDia();
+
+  const diasAnteriores = [1, 2, 3].map(i => {
+    const d = new Date(); d.setDate(d.getDate() - i);
+    const s = isoLocal(d);
+    const lista = atendimentos.filter(a => a.data === s);
+    return { data: s, lista, total: lista.reduce((x, a) => x + a.valor, 0) };
+  }).filter(d => d.lista.length > 0);
+
+  return (
+    <div className="page">
+      <header className="page-head">
+        <div className="ph-main">
+          <h1>{saudacao()}, Val</h1>
+          <small>{diaLabel(hj)} · <SyncTag status={syncStatus} usuario={usuario} /></small>
+        </div>
+      </header>
+
+      {syncStatus === "error" && (
+        <div className="banner bn-err" style={{ alignItems:"center" }}>
+          <Icon n="cloud" /><span style={{ flex:1 }}><b>Não deu para sincronizar.</b> Os dados estão guardados no celular.</span>
+          <button className="btn btn-sm" style={{ color:"var(--danger)" }} onClick={onTentarSync}>Tentar</button>
+        </div>
+      )}
+      {!usuario && (
+        <div className="banner bn-warn"><Icon n="wifioff" /><span><b>Sem conexão com a nuvem.</b> Os registros ficam neste celular até a conexão voltar.</span></div>
+      )}
+
+      <section className="hero" aria-label="Faturamento de hoje">
+        <div className="h-lab">Faturado hoje{atendHoje.length > 0 && <span className="pill">{atendHoje.length} atendimento{atendHoje.length > 1 ? "s" : ""}</span>}</div>
+        <Money v={totalHoje} className="h-val" />
+        <div className="h-row">
+          <div><small>Atendimentos</small><b>{atendHoje.length}</b></div>
+          <div><small>Ticket médio</small><b>{atendHoje.length ? fmtCompact(totalHoje / atendHoje.length) : "–"}</b></div>
+          <div><small>Na semana</small><b>{fmtCompact(totalSemana)}</b></div>
+        </div>
+      </section>
+
+      <button className="btn btn-primary btn-lg btn-block" onClick={onRegistrar}><Icon n="plus" />Registrar atendimento</button>
+
+      <section className="card" aria-label="Atendimentos de hoje">
+        <div className="card-h"><h3>Hoje</h3>{atendHoje.length > 0 && <span className="badge b-ok">{fmtV(totalHoje)}</span>}</div>
+        {atendHoje.length === 0
+          ? <div className="empty" style={{ paddingTop:12 }}>
+              <div className="e-ic"><Icon n="clock" /></div>
+              <h3>Nenhum atendimento hoje ainda</h3>
+              <p>Quando terminar a primeira cliente, toque em Registrar atendimento.</p>
+            </div>
+          : atendHoje.map(a => <LinhaAtendimento key={a.id} a={a} onClick={() => onEditar(a)} />)}
+      </section>
+
+      {diasAnteriores.length > 0 && (
+        <section className="card" aria-label="Últimos dias">
+          <div className="card-h"><h3>Últimos dias</h3></div>
+          {diasAnteriores.map(d => (
+            <div key={d.data}>
+              <button className="row" onClick={() => setAberto(aberto === d.data ? null : d.data)} aria-expanded={aberto === d.data}>
+                <div className="r-main"><b>{diaLabel(d.data)}</b><small>{d.lista.length} atendimento{d.lista.length > 1 ? "s" : ""}</small></div>
+                <div className="r-val">{fmtV(d.total)}</div>
+                <Icon n="chev" className="i chev" style={{ transform: aberto === d.data ? "rotate(90deg)" : "none", transition:"transform .2s" }} />
+              </button>
+              {aberto === d.data && (
+                <div style={{ background:"var(--surface-2)" }}>
+                  {d.lista.map(a => <LinhaAtendimento key={a.id} a={a} onClick={() => onEditar(a)} />)}
                 </div>
               )}
             </div>
           ))}
-        </div>
+        </section>
       )}
 
-      {/* Últimos 3 dias */}
-      {diasAnteriores().map(({ data, lista, total }) => lista.length > 0 && (
-        <div key={data} style={{ ...S.card, marginTop:12 }}>
-          <div style={{ display:"flex", justifyContent:"space-between", alignItems:"center", marginBottom:10 }}>
-            <p style={{ ...S.sectionTitle, margin:0 }}>{dateLabelShort(data)}</p>
-            <span style={{ ...S.valorGold, fontSize:18 }}>{fmt(total)}</span>
-          </div>
-          <p style={{ fontSize:12, color:C.gray, margin:"0 0 10px", fontStyle:"italic" }}>{lista.length} atendimento{lista.length>1?"s":""}</p>
-          {lista.map(a => (
-            <div key={a.id} style={{ padding:"10px 0", borderBottom:`1px solid ${C.grayLight}` }}>
-              {editandoId === a.id ? (
-                <div style={{ background:C.cream, borderRadius:10, padding:12 }}>
-                  <p style={{ margin:"0 0 10px", fontSize:14, color:C.brown, fontStyle:"italic" }}>{a.servicoNome}</p>
-                  <label style={S.label}>Valor (R$)</label>
-                  <input style={{ ...S.input, fontSize:20, color:C.gold, fontWeight:"bold", marginBottom:12 }} type="number" value={editForm.valor} onChange={e=>setEditForm({...editForm,valor:e.target.value})} inputMode="decimal"/>
-                  <label style={S.label}>Forma de pagamento</label>
-                  <div style={{ display:"flex", gap:6, marginBottom:12 }}>
-                    {FORMAS_PAGAMENTO.map(f=>(
-                      <button key={f} onClick={()=>setEditForm({...editForm,formaPagamento:f})} style={{ ...S.pill(editForm.formaPagamento===f), flex:1, fontSize:12 }}>{f}</button>
-                    ))}
-                  </div>
-                  <div style={{ display:"flex", gap:8 }}>
-                    <button onClick={()=>salvarEdicao(a.id)} style={{ ...S.btn.primary, fontSize:13, padding:"10px" }}>✓ Salvar</button>
-                    <button onClick={()=>setEditandoId(null)} style={{ ...S.btn.ghost, padding:"10px 14px" }}>Cancelar</button>
-                  </div>
-                </div>
-              ) : (
-                <div style={{ display:"flex", alignItems:"flex-start", justifyContent:"space-between", gap:8 }}>
-                  <div style={{ flex:1 }}>
-                    <p style={{ margin:0, fontSize:14, color:C.text, fontWeight:"bold" }}>{a.servicoNome}</p>
-                    {a.formaPagamento && <span style={{ fontSize:11, background:C.goldPale, color:C.brownLight, borderRadius:10, padding:"2px 8px", marginTop:4, display:"inline-block" }}>{a.formaPagamento}</span>}
-                  </div>
-                  <span style={{ ...S.valorGold, fontSize:17 }}>{fmt(a.valor)}</span>
-                  <button onClick={()=>iniciarEdicao(a)} style={{ background:"none", border:"none", cursor:"pointer", color:C.gray, padding:4, fontSize:16 }}>✎</button>
-                </div>
-              )}
-            </div>
-          ))}
-        </div>
-      ))}
+      <aside className="palavra">
+        <small><Icon n="book" className="i i-sm" />Palavra do dia</small>
+        <p>{palavra.texto}</p>
+        <cite>{palavra.ref}</cite>
+      </aside>
     </div>
   );
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
-// ABA CALENDÁRIO — com adicionar retroativo + editar data
+// ABA AGENDA (calendário) — lançar em dia passado + editar data
 // ══════════════════════════════════════════════════════════════════════════════
-function AbaCalendario({ atendimentos, salvar, servicos }) {
-  const [mesAtual, setMesAtual]   = useState(()=>today().slice(0,7));
-  const [diaSel, setDiaSel]       = useState(today);
-  const [editandoId, setEditandoId] = useState(null);
-  const [editForm, setEditForm]   = useState({});
-  // Adicionar atendimento retroativo
-  const [adicionando, setAdicionando] = useState(false);
-  const [addCat, setAddCat]       = useState("Básicos");
-  const [addSvc, setAddSvc]       = useState(null);
-  const [addValor, setAddValor]   = useState("");
-  const [addPag, setAddPag]       = useState("PIX");
-  const [addCliente, setAddCliente] = useState("");
-  const [addEtapa, setAddEtapa]   = useState(1); // 1=escolher serviço 2=confirmar
+function AbaAgenda({ atendimentos, onEditar, onLancar }) {
+  const [mesAtual, setMesAtual] = useState(() => today().slice(0, 7));
+  const [diaSel, setDiaSel] = useState(today);
+  const hj = today();
 
   const [ano, mes] = mesAtual.split("-").map(Number);
-  const primeiroDia = new Date(ano,mes-1,1).getDay();
-  const diasNoMes   = new Date(ano,mes,0).getDate();
-  const cats = [...new Set(servicos.map(s=>s.categoria))];
+  const primeiroDia = new Date(ano, mes - 1, 1).getDay();
+  const diasNoMes = new Date(ano, mes, 0).getDate();
 
-  function totalDia(d) { return atendimentos.filter(a=>a.data===d).reduce((s,a)=>s+a.valor,0); }
-  const atendDiaSel = atendimentos.filter(a=>a.data===diaSel);
-  const totalDiaSel = atendDiaSel.reduce((s,a)=>s+a.valor,0);
+  const porDia = {};
+  atendimentos.forEach(a => { if (a.data.startsWith(mesAtual)) porDia[a.data] = (porDia[a.data] || 0) + a.valor; });
+  const maxDia = Math.max(1, ...Object.values(porDia));
+  const totalMes = Object.values(porDia).reduce((s, v) => s + v, 0);
+  const qtdMes = atendimentos.filter(a => a.data.startsWith(mesAtual)).length;
+
+  const atendDiaSel = atendimentos.filter(a => a.data === diaSel);
+  const totalDiaSel = atendDiaSel.reduce((s, a) => s + a.valor, 0);
+  const pagDia = {};
+  atendDiaSel.forEach(a => { const f = a.formaPagamento || "—"; pagDia[f] = (pagDia[f] || 0) + a.valor; });
+  const isFuturo = diaSel > hj;
 
   function navMes(delta) {
-    const d = new Date(ano,mes-1+delta,1);
-    const v = `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}`;
-    setMesAtual(v); setDiaSel(v+"-01");
+    const d = new Date(ano, mes - 1 + delta, 1);
+    const v = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+    setMesAtual(v);
+    setDiaSel(v === hj.slice(0, 7) ? hj : v + "-01");
   }
-
-  function selecionarDia(dStr) {
-    setDiaSel(dStr);
-    setAdicionando(false);
-    setAddEtapa(1); setAddSvc(null); setAddValor(""); setAddCliente(""); setAddPag("PIX");
-    setEditandoId(null);
-  }
-
-  // ── Adicionar retroativo ────────────────────────────────────────────────────
-  function abrirAdicionar() { setAdicionando(true); setAddEtapa(1); setAddSvc(null); setAddValor(""); setAddCliente(""); setAddPag("PIX"); }
-
-  function escolherSvc(sv) {
-    setAddSvc(sv);
-    setAddValor(sv.preco>0 ? String(sv.preco) : "");
-    setAddEtapa(2);
-  }
-
-  function confirmarAdicao() {
-    const valor = parseFloat(String(addValor).replace(",","."));
-    if (!valor||valor<=0) { alert("Informe um valor válido."); return; }
-    const novo = {
-      id: Date.now(), data: diaSel,
-      servicoId: addSvc.id, servicoNome: addSvc.nome,
-      valor, formaPagamento: addPag,
-      cliente: addCliente.trim(), obs: "", categoria: addSvc.categoria,
-    };
-    salvar([novo, ...atendimentos]);
-    setAdicionando(false); setAddEtapa(1); setAddSvc(null); setAddValor(""); setAddCliente(""); setAddPag("PIX");
-  }
-
-  // ── Editar (inclui data) ────────────────────────────────────────────────────
-  function iniciarEdicao(a) {
-    setEditandoId(a.id);
-    setEditForm({ servicoNome:a.servicoNome, valor:String(a.valor), formaPagamento:a.formaPagamento||"PIX", cliente:a.cliente||"", obs:a.obs||"", data:a.data });
-  }
-
-  function salvarEdicao(id) {
-    const valor = parseFloat(String(editForm.valor).replace(",","."));
-    if (!valor||valor<=0) { alert("Valor inválido."); return; }
-    if (!editForm.data) { alert("Informe a data."); return; }
-    salvar(atendimentos.map(a => a.id===id ? {...a, valor, formaPagamento:editForm.formaPagamento, cliente:editForm.cliente, obs:editForm.obs, data:editForm.data, servicoNome:editForm.servicoNome} : a));
-    // se mudou a data, atualiza o dia selecionado para onde o atendimento foi
-    if (editForm.data !== diaSel) setDiaSel(editForm.data);
-    setEditandoId(null);
-  }
-
-  function excluir(id) {
-    if (!confirm("Excluir este atendimento?")) return;
-    salvar(atendimentos.filter(a=>a.id!==id));
-  }
-
-  const pagDia = {};
-  atendDiaSel.forEach(a=>{ const f=a.formaPagamento||"—"; pagDia[f]=(pagDia[f]||0)+a.valor; });
-
-  const isFuturo = diaSel > today();
+  function irHoje() { setMesAtual(hj.slice(0, 7)); setDiaSel(hj); }
 
   return (
-    <div style={{ paddingBottom:100 }}>
-      {/* CALENDÁRIO */}
-      <div style={S.card}>
-        <div style={{ display:"flex", alignItems:"center", justifyContent:"space-between", marginBottom:16 }}>
-          <button onClick={()=>navMes(-1)} style={{ ...S.btn.ghost, padding:"6px 14px", fontSize:22, lineHeight:1 }}>‹</button>
-          <span style={{ fontStyle:"italic", fontSize:18, color:C.brown, fontWeight:"bold" }}>{MESES[mes-1]} {ano}</span>
-          <button onClick={()=>navMes(1)} style={{ ...S.btn.ghost, padding:"6px 14px", fontSize:22, lineHeight:1 }}>›</button>
+    <div className="page">
+      <header className="page-head">
+        <div className="ph-main">
+          <h1>{MESES[mes - 1]} {ano}</h1>
+          <small>{fmtCompact(totalMes)} em {qtdMes} atendimento{qtdMes === 1 ? "" : "s"}</small>
         </div>
-        <div style={{ display:"grid", gridTemplateColumns:"repeat(7,1fr)", gap:2, marginBottom:4 }}>
-          {DIAS_SEMANA.map(d=><div key={d} style={{ textAlign:"center", fontSize:11, color:C.gray, letterSpacing:1, padding:"4px 0", fontWeight:"bold" }}>{d}</div>)}
-        </div>
-        <div style={{ display:"grid", gridTemplateColumns:"repeat(7,1fr)", gap:3 }}>
-          {Array.from({length:primeiroDia}).map((_,i)=><div key={"e"+i}/>)}
-          {Array.from({length:diasNoMes},(_,i)=>{
-            const dia  = i+1;
-            const dStr = `${ano}-${String(mes).padStart(2,"0")}-${String(dia).padStart(2,"0")}`;
-            const total      = totalDia(dStr);
-            const isSelected = dStr===diaSel;
-            const isToday    = dStr===today();
+        <button className="icon-btn" onClick={() => navMes(-1)} aria-label="Mês anterior"><Icon n="back" /></button>
+        <button className="icon-btn" onClick={() => navMes(1)} aria-label="Próximo mês"><Icon n="chev" /></button>
+      </header>
+
+      {diaSel !== hj && <button className="btn btn-ghost btn-sm" style={{ alignSelf:"flex-start", marginTop:-8 }} onClick={irHoje}><Icon n="cal" className="i i-sm" />Voltar para hoje</button>}
+
+      <section className="card" style={{ padding:12 }} aria-label="Calendário">
+        <div className="month">
+          {DIAS_LETRA.map((d, i) => <span key={i} className="wd">{d}</span>)}
+          {Array.from({ length: primeiroDia }).map((_, i) => <span key={"e" + i} />)}
+          {Array.from({ length: diasNoMes }, (_, i) => {
+            const dia = i + 1;
+            const dStr = `${ano}-${String(mes).padStart(2, "0")}-${String(dia).padStart(2, "0")}`;
+            const total = porDia[dStr] || 0;
+            const r = total / maxDia;
+            const nivel = total > 0 ? (r < .34 ? " l1" : r < .67 ? " l2" : " l3") : "";
+            const cls = "d" + (dStr === diaSel ? " on" : nivel) + (dStr === hj ? " today" : "") + (dStr > hj ? " fut" : "");
             return (
-              <button key={dia} onClick={()=>selecionarDia(dStr)} style={{ background:isSelected?C.gold:total>0?C.goldPale:"transparent", border:isToday?`2px solid ${C.gold}`:"2px solid transparent", borderRadius:8, padding:"6px 2px", cursor:"pointer", display:"flex", flexDirection:"column", alignItems:"center", minHeight:46, transition:"all 0.15s" }}>
-                <span style={{ fontSize:14, color:isSelected?C.white:C.text, fontWeight:isToday||total>0?"bold":"normal" }}>{dia}</span>
-                {total>0 && <span style={{ fontSize:8, color:isSelected?C.goldPale:C.brownLight, marginTop:1 }}>{fmtCompact(total).replace("R$ ","")}</span>}
+              <button key={dia} className={cls} onClick={() => setDiaSel(dStr)} aria-pressed={dStr === diaSel} aria-label={`${diaLabel(dStr)}${total ? ", " + fmtV(total) : ""}`}>
+                {dia}{total > 0 && <small>{fmtK(total)}</small>}
               </button>
             );
           })}
         </div>
-      </div>
+      </section>
 
-      {/* PAINEL DO DIA SELECIONADO */}
-      <div style={S.card}>
-        <div style={{ display:"flex", alignItems:"center", justifyContent:"space-between", marginBottom:14 }}>
-          <p style={{ ...S.sectionTitle, margin:0 }}>{dateLabel(diaSel)}</p>
-          {!isFuturo && !adicionando && (
-            <button onClick={abrirAdicionar} style={{ background:C.gold, color:C.white, border:"none", borderRadius:10, padding:"8px 16px", fontSize:13, cursor:"pointer", fontFamily:"inherit", fontStyle:"italic", fontWeight:"bold" }}>
-              + Adicionar
-            </button>
-          )}
+      <section className="card" aria-label="Dia selecionado">
+        <div className="card-h">
+          <h3>{diaSel === hj ? "Hoje, " + diaCurto(diaSel) : diaLabel(diaSel)}</h3>
+          {atendDiaSel.length > 0 && <Money v={totalDiaSel} cents={false} style={{ fontSize:18 }} />}
         </div>
-
-        {/* FORMULÁRIO DE ADICIONAR RETROATIVO */}
-        {adicionando && (
-          <div style={{ background:C.goldPale, borderRadius:12, padding:16, marginBottom:16, border:`1px solid ${C.gold}40` }}>
-            <div style={{ display:"flex", justifyContent:"space-between", alignItems:"center", marginBottom:12 }}>
-              <p style={{ margin:0, fontSize:13, color:C.brown, fontWeight:"bold", fontStyle:"italic" }}>
-                {addEtapa===1 ? "Escolha o serviço" : addSvc?.nome}
-              </p>
-              <button onClick={()=>{ setAdicionando(false); setAddEtapa(1); }} style={{ background:"none", border:"none", cursor:"pointer", color:C.gray, fontSize:18, padding:4 }}>✕</button>
-            </div>
-
-            {addEtapa===1 && (
-              <>
-                <div style={{ display:"flex", gap:6, overflowX:"auto", paddingBottom:8, marginBottom:10 }}>
-                  {cats.map(c=>(
-                    <button key={c} onClick={()=>setAddCat(c)} style={{ ...S.pill(addCat===c), fontSize:11, padding:"6px 12px", flexShrink:0 }}>{c}</button>
-                  ))}
-                </div>
-                <div style={{ maxHeight:220, overflowY:"auto" }}>
-                  {servicos.filter(s=>s.categoria===addCat).map(sv=>(
-                    <button key={sv.id} onClick={()=>escolherSvc(sv)} style={{ display:"flex", justifyContent:"space-between", alignItems:"center", width:"100%", padding:"11px 8px", background:C.white, border:"none", borderBottom:`1px solid ${C.grayLight}`, cursor:"pointer", fontFamily:"inherit", borderRadius:0 }}>
-                      <span style={{ fontSize:14, color:C.text, textAlign:"left" }}>{sv.nome}</span>
-                      <span style={{ fontSize:14, color:C.gold, fontWeight:"bold", fontStyle:"italic", minWidth:70, textAlign:"right" }}>
-                        {sv.precoLivre?"variável":fmt(sv.preco)}
-                      </span>
-                    </button>
-                  ))}
-                </div>
-              </>
-            )}
-
-            {addEtapa===2 && addSvc && (
-              <>
-                <button onClick={()=>setAddEtapa(1)} style={{ ...S.btn.ghost, padding:"6px 12px", fontSize:12, marginBottom:14, width:"auto" }}>← Voltar</button>
-                <label style={S.label}>Valor (R$)</label>
-                <input style={{ ...S.input, fontSize:22, color:C.gold, fontWeight:"bold", marginBottom:14 }} type="number" value={addValor} onChange={e=>setAddValor(e.target.value)} placeholder="0,00" inputMode="decimal" autoFocus/>
-                <label style={S.label}>Forma de pagamento</label>
-                <div style={{ display:"flex", gap:6, marginBottom:14 }}>
-                  {FORMAS_PAGAMENTO.map(f=>(
-                    <button key={f} onClick={()=>setAddPag(f)} style={{ ...S.pill(addPag===f), flex:1, textAlign:"center", fontSize:13 }}>{f}</button>
-                  ))}
-                </div>
-                <label style={S.label}>Cliente (opcional)</label>
-                <input style={{ ...S.input, marginBottom:14 }} value={addCliente} onChange={e=>setAddCliente(e.target.value)} placeholder="Nome da cliente / aluna"/>
-                <button onClick={confirmarAdicao} style={S.btn.primary}>✓ Registrar em {dateLabelShort(diaSel)}</button>
-              </>
-            )}
+        {atendDiaSel.length > 0 && (
+          <div style={{ display:"flex", gap:6, flexWrap:"wrap", padding:"0 16px 10px" }}>
+            {Object.entries(pagDia).map(([f, v]) => (
+              <span key={f} className="badge b-neutral"><i style={{ width:8, height:8, borderRadius:2, background:pagInfo(f).cor, display:"inline-block" }} />{f} {fmtV(v)}</span>
+            ))}
           </div>
         )}
-
-        {/* LISTA DE ATENDIMENTOS DO DIA */}
-        {atendDiaSel.length===0 && !adicionando && (
-          <p style={{ color:C.gray, fontStyle:"italic", fontSize:14 }}>Nenhum atendimento neste dia. Toque em "+ Adicionar" para registrar.</p>
+        {atendDiaSel.length === 0
+          ? <p style={{ padding:"4px 16px 8px", color:"var(--text-3)", fontSize:14 }}>{isFuturo ? "Dia que ainda não chegou." : "Nenhum atendimento neste dia."}</p>
+          : atendDiaSel.map(a => <LinhaAtendimento key={a.id} a={a} onClick={() => onEditar(a, { comData:true, comServico:true, onSalvo: (m) => { if (m.data && m.data !== diaSel) { setDiaSel(m.data); setMesAtual(m.data.slice(0, 7)); } } })} />)}
+        {!isFuturo && (
+          <div className="card-b" style={{ paddingTop:10 }}>
+            <button className="btn btn-soft btn-block" onClick={() => onLancar(diaSel)}><Icon n="plus" />{diaSel === hj ? "Registrar atendimento hoje" : "Lançar atendimento neste dia"}</button>
+          </div>
         )}
-
-        {atendDiaSel.length>0 && (
-          <>
-            <div style={{ display:"flex", justifyContent:"space-between", alignItems:"center", marginBottom:12 }}>
-              <span style={{ color:C.gray, fontSize:14 }}>{atendDiaSel.length} atendimento{atendDiaSel.length>1?"s":""}</span>
-              <span style={{ ...S.valorGold, fontSize:22 }}>{fmt(totalDiaSel)}</span>
-            </div>
-            {Object.entries(pagDia).length>0 && (
-              <div style={{ display:"flex", gap:8, marginBottom:14, flexWrap:"wrap" }}>
-                {Object.entries(pagDia).map(([f,v])=>(
-                  <div key={f} style={{ background:C.goldPale, borderRadius:10, padding:"6px 12px", textAlign:"center" }}>
-                    <p style={{ margin:0, fontSize:10, color:C.gray, letterSpacing:1 }}>{f}</p>
-                    <p style={{ margin:0, fontSize:15, fontWeight:"bold", color:C.brown }}>{fmt(v)}</p>
-                  </div>
-                ))}
-              </div>
-            )}
-            {atendDiaSel.map(a=>(
-              <div key={a.id} style={{ padding:"12px 0", borderBottom:`1px solid ${C.grayLight}` }}>
-                {editandoId===a.id ? (
-                  <div style={{ background:C.cream, borderRadius:10, padding:14 }}>
-                    <label style={S.label}>Serviço</label>
-                    <input style={{ ...S.input, marginBottom:12 }} value={editForm.servicoNome} onChange={e=>setEditForm({...editForm,servicoNome:e.target.value})}/>
-                    <label style={S.label}>Valor (R$)</label>
-                    <input style={{ ...S.input, fontSize:22, color:C.gold, fontWeight:"bold", marginBottom:12 }} type="number" value={editForm.valor} onChange={e=>setEditForm({...editForm,valor:e.target.value})} inputMode="decimal"/>
-                    <label style={S.label}>Forma de pagamento</label>
-                    <div style={{ display:"flex", gap:6, marginBottom:12 }}>
-                      {FORMAS_PAGAMENTO.map(f=>(
-                        <button key={f} onClick={()=>setEditForm({...editForm,formaPagamento:f})} style={{ ...S.pill(editForm.formaPagamento===f), flex:1, fontSize:12 }}>{f}</button>
-                      ))}
-                    </div>
-                    <label style={S.label}>Cliente</label>
-                    <input style={{ ...S.input, marginBottom:12 }} value={editForm.cliente} onChange={e=>setEditForm({...editForm,cliente:e.target.value})}/>
-                    <label style={S.label}>Observação</label>
-                    <input style={{ ...S.input, marginBottom:12 }} value={editForm.obs} onChange={e=>setEditForm({...editForm,obs:e.target.value})}/>
-                    <label style={S.label}>📅 Data do atendimento</label>
-                    <input style={{ ...S.input, marginBottom:14, fontSize:16 }} type="date" value={editForm.data} onChange={e=>setEditForm({...editForm,data:e.target.value})} max={today()}/>
-                    <div style={{ display:"flex", gap:8 }}>
-                      <button onClick={()=>salvarEdicao(a.id)} style={{ ...S.btn.primary, fontSize:13, padding:"11px" }}>✓ Salvar</button>
-                      <button onClick={()=>setEditandoId(null)} style={{ ...S.btn.ghost, padding:"11px 14px" }}>Cancelar</button>
-                    </div>
-                  </div>
-                ) : (
-                  <div style={{ display:"flex", alignItems:"flex-start", justifyContent:"space-between", gap:8 }}>
-                    <div style={{ flex:1 }}>
-                      <p style={{ margin:0, fontSize:15, color:C.text, fontWeight:"bold" }}>{a.servicoNome}</p>
-                      <div style={{ display:"flex", gap:6, marginTop:4, flexWrap:"wrap" }}>
-                        {a.formaPagamento && <span style={{ fontSize:11, background:C.goldPale, color:C.brownLight, borderRadius:10, padding:"2px 8px" }}>{a.formaPagamento}</span>}
-                        {a.cliente && <span style={{ fontSize:11, color:C.gray }}>{a.cliente}</span>}
-                        {a.data!==diaSel && <span style={{ fontSize:11, color:"#C0392B", background:"#FDECEA", borderRadius:10, padding:"2px 8px" }}>⚠️ {dateLabelShort(a.data)}</span>}
-                      </div>
-                    </div>
-                    <span style={{ ...S.valorGold, fontSize:18 }}>{fmt(a.valor)}</span>
-                    <button onClick={()=>iniciarEdicao(a)} style={{ background:"none", border:"none", cursor:"pointer", color:C.gray, padding:4, fontSize:18 }}>✎</button>
-                    <button onClick={()=>excluir(a.id)} style={{ background:"none", border:"none", cursor:"pointer", color:"#C0392B", padding:4, fontSize:18 }}>🗑</button>
-                  </div>
-                )}
-              </div>
-            ))}
-          </>
-        )}
-      </div>
+      </section>
     </div>
   );
 }
@@ -735,255 +711,217 @@ function AbaCalendario({ atendimentos, salvar, servicos }) {
 // ══════════════════════════════════════════════════════════════════════════════
 // ABA RELATÓRIOS
 // ══════════════════════════════════════════════════════════════════════════════
-function AbaRelatorios({ atendimentos }) {
+function AbaRelatorios({ atendimentos, onRegistrar }) {
   const [periodo, setPeriodo] = useState("mes");
-  const [mesSel, setMesSel] = useState(today().slice(0,7));
+  const [mesSel, setMesSel] = useState(today().slice(0, 7));
   const [anoSel, setAnoSel] = useState(String(new Date().getFullYear()));
 
-  function filtrar(inicio,fim) { return atendimentos.filter(a=>a.data>=inicio&&a.data<=fim); }
+  function filtrar(inicio, fim) { return atendimentos.filter(a => a.data >= inicio && a.data <= fim); }
 
   let dados = [], label = "";
-  if (periodo==="semana") {
-    const d=new Date(); const day=d.getDay(); const mon=new Date(d); mon.setDate(d.getDate()-(day===0?6:day-1));
-    const fim=new Date(mon); fim.setDate(mon.getDate()+6);
-    const i=`${mon.getFullYear()}-${String(mon.getMonth()+1).padStart(2,"0")}-${String(mon.getDate()).padStart(2,"0")}`;
-    const f=`${fim.getFullYear()}-${String(fim.getMonth()+1).padStart(2,"0")}-${String(fim.getDate()).padStart(2,"0")}`;
-    dados=filtrar(i,f); label=`${dateLabelShort(i)} – ${dateLabelShort(f)}`;
-  } else if (periodo==="mes") {
-    const [a,m]=mesSel.split("-");
-    const inicio=`${mesSel}-01`, fim=`${mesSel}-${new Date(Number(a),Number(m),0).getDate().toString().padStart(2,"0")}`;
-    dados=filtrar(inicio,fim); label=`${MESES[Number(m)-1]} ${a}`;
+  if (periodo === "semana") {
+    const mon = inicioDaSemana();
+    const fim = new Date(mon); fim.setDate(mon.getDate() + 6);
+    const i = isoLocal(mon), f = isoLocal(fim);
+    dados = filtrar(i, f); label = `${diaCurto(i)} a ${diaCurto(f)}`;
+  } else if (periodo === "mes") {
+    const [a, m] = mesSel.split("-");
+    const inicio = `${mesSel}-01`, fim = `${mesSel}-${new Date(Number(a), Number(m), 0).getDate().toString().padStart(2, "0")}`;
+    dados = filtrar(inicio, fim); label = `${MESES[Number(m) - 1]} de ${a}`;
   } else {
-    dados=atendimentos.filter(a=>a.data.startsWith(anoSel)); label=anoSel;
+    dados = atendimentos.filter(a => a.data.startsWith(anoSel)); label = anoSel;
   }
 
-  const total=dados.reduce((s,a)=>s+a.valor,0);
-  const count=dados.length;
-  const ticket=count?total/count:0;
+  const total = dados.reduce((s, a) => s + a.valor, 0);
+  const count = dados.length;
+  const ticket = count ? total / count : 0;
 
-  // Formas de pagamento
-  const porPag={};
-  dados.forEach(a=>{ const f=a.formaPagamento||"Não informado"; porPag[f]=(porPag[f]||0)+a.valor; });
+  const porPag = {};
+  dados.forEach(a => { const f = a.formaPagamento || "Não informado"; porPag[f] = (porPag[f] || 0) + a.valor; });
+  const pagOrdenado = Object.entries(porPag).sort((a, b) => b[1] - a[1]);
 
-  const servicoCount={};
-  dados.forEach(a=>{ servicoCount[a.servicoNome]=(servicoCount[a.servicoNome]||0)+1; });
-  const rankServicos=Object.entries(servicoCount).sort((x,y)=>y[1]-x[1]).slice(0,5);
+  const servicoCount = {};
+  dados.forEach(a => { servicoCount[a.servicoNome] = (servicoCount[a.servicoNome] || 0) + 1; });
+  const rankServicos = Object.entries(servicoCount).sort((x, y) => y[1] - x[1]).slice(0, 5);
 
-  const porDia={};
-  dados.forEach(a=>{ porDia[a.data]=(porDia[a.data]||0)+a.valor; });
-  const melhorDia=Object.entries(porDia).sort((x,y)=>y[1]-x[1])[0];
+  const porDia = {};
+  dados.forEach(a => { porDia[a.data] = (porDia[a.data] || 0) + a.valor; });
+  const melhorDia = Object.entries(porDia).sort((x, y) => y[1] - x[1])[0];
+  const diasTrabalhados = Object.keys(porDia).length;
 
-  const porMes={};
-  atendimentos.filter(a=>a.data.startsWith(anoSel)).forEach(a=>{ const m=a.data.slice(0,7); porMes[m]=(porMes[m]||0)+a.valor; });
-  const melhorMes=Object.entries(porMes).sort((x,y)=>y[1]-x[1])[0];
+  const porMes = {};
+  atendimentos.filter(a => a.data.startsWith(anoSel)).forEach(a => { const m = a.data.slice(0, 7); porMes[m] = (porMes[m] || 0) + a.valor; });
+  const melhorMes = Object.entries(porMes).sort((x, y) => y[1] - x[1])[0];
+  const mesesAno = Array.from({ length: 12 }, (_, i) => `${anoSel}-${String(i + 1).padStart(2, "0")}`);
+  const maxMes = Math.max(...mesesAno.map(m => porMes[m] || 0), 1);
 
-  const mesesAno=Array.from({length:12},(_,i)=>`${anoSel}-${String(i+1).padStart(2,"0")}`);
-  const maxMes=Math.max(...mesesAno.map(m=>porMes[m]||0),1);
+  const anos = [...new Set(atendimentos.map(a => a.data.slice(0, 4)))].sort().reverse();
+  if (!anos.includes(String(new Date().getFullYear()))) anos.unshift(String(new Date().getFullYear()));
 
-  const anos=[...new Set(atendimentos.map(a=>a.data.slice(0,4)))].sort().reverse();
-  if(!anos.includes(String(new Date().getFullYear()))) anos.unshift(String(new Date().getFullYear()));
-
-  const porCat={};
-  dados.forEach(a=>{ const cat=a.categoria||"Outros"; porCat[cat]=(porCat[cat]||0)+a.valor; });
-  const rankCat=Object.entries(porCat).sort((x,y)=>y[1]-x[1]);
-
-  const CORES_PAG = { PIX:"#4CAF50", Cartão:"#2196F3", Dinheiro:"#FF9800", "Não informado":C.gray };
+  const porCat = {};
+  dados.forEach(a => { const c = a.categoria || "Outros"; porCat[c] = (porCat[c] || 0) + a.valor; });
+  const rankCat = Object.entries(porCat).sort((x, y) => y[1] - x[1]);
 
   return (
-    <div style={{ paddingBottom:100 }}>
-      <div style={S.card}>
-        <div style={{ display:"flex", gap:8, marginBottom:14 }}>
-          {["semana","mes","ano"].map(p=>(
-            <button key={p} style={S.pill(periodo===p)} onClick={()=>setPeriodo(p)}>{p==="semana"?"Semana":p==="mes"?"Mês":"Ano"}</button>
-          ))}
-        </div>
-        {periodo==="mes" && (
-          <select style={{ ...S.input, marginBottom:0 }} value={mesSel} onChange={e=>setMesSel(e.target.value)}>
-            {Array.from({length:36},(_,i)=>{ const d=new Date(); d.setMonth(d.getMonth()-i); const y=d.getFullYear(); const m=String(d.getMonth()+1).padStart(2,"0"); const v=`${y}-${m}`; return <option key={v} value={v}>{MESES[d.getMonth()]} {y}</option>; })}
-          </select>
-        )}
-        {periodo==="ano" && (
-          <select style={{ ...S.input, marginBottom:0 }} value={anoSel} onChange={e=>setAnoSel(e.target.value)}>
-            {anos.map(a=><option key={a} value={a}>{a}</option>)}
-          </select>
-        )}
-      </div>
+    <div className="page">
+      <header className="page-head"><div className="ph-main"><h1>Relatórios</h1><small>{label}</small></div></header>
 
-      <div style={S.cardGold}>
-        <p style={{ ...S.sectionTitle, color:C.goldPale }}>{label}</p>
-        <p style={S.bigValue}>{fmt(total)}</p>
-        <div style={{ display:"flex", gap:24, marginTop:12 }}>
-          <div>
-            <p style={{ margin:0, color:C.goldPale, fontSize:10, letterSpacing:2, textTransform:"uppercase" }}>Atendimentos</p>
-            <p style={{ margin:0, color:C.cream, fontSize:28, fontStyle:"italic", fontWeight:"bold" }}>{count}</p>
-          </div>
-          <div>
-            <p style={{ margin:0, color:C.goldPale, fontSize:10, letterSpacing:2, textTransform:"uppercase" }}>Ticket médio</p>
-            <p style={{ margin:0, color:C.cream, fontSize:22, fontStyle:"italic" }}>{count?fmt(ticket):"–"}</p>
+      <div className="seg" role="tablist" aria-label="Período">
+        {[["semana", "Semana"], ["mes", "Mês"], ["ano", "Ano"]].map(([p, t]) => (
+          <button key={p} role="tab" aria-selected={periodo === p} className={periodo === p ? "on" : ""} onClick={() => setPeriodo(p)}>{t}</button>
+        ))}
+      </div>
+      {periodo === "mes" && (
+        <select className="input" aria-label="Mês" value={mesSel} onChange={e => setMesSel(e.target.value)}>
+          {Array.from({ length: 36 }, (_, i) => { const d = new Date(); d.setDate(1); d.setMonth(d.getMonth() - i); const v = isoLocal(d).slice(0, 7); return <option key={v} value={v}>{MESES[d.getMonth()]} de {d.getFullYear()}</option>; })}
+        </select>
+      )}
+      {periodo === "ano" && (
+        <select className="input" aria-label="Ano" value={anoSel} onChange={e => setAnoSel(e.target.value)}>
+          {anos.map(a => <option key={a} value={a}>{a}</option>)}
+        </select>
+      )}
+
+      <section className="hero" aria-label="Resumo do período">
+        <div className="h-lab">Faturamento · {label}</div>
+        <Money v={total} className="h-val" />
+        <div className="h-row">
+          <div><small>Atendimentos</small><b>{count}</b></div>
+          <div><small>Ticket médio</small><b>{count ? fmtCompact(ticket) : "–"}</b></div>
+          <div><small>Dias</small><b>{diasTrabalhados}</b></div>
+        </div>
+      </section>
+
+      {count === 0 ? (
+        <div className="card">
+          <div className="empty">
+            <div className="e-ic"><Icon n="chart" /></div>
+            <h3>Nenhum atendimento neste período</h3>
+            <p>Escolha outro período ou registre um atendimento para ver os gráficos.</p>
+            <button className="btn btn-primary" style={{ marginTop:8 }} onClick={onRegistrar}><Icon n="plus" />Registrar atendimento</button>
           </div>
         </div>
-      </div>
+      ) : (
+        <>
+          <div className="kpis">
+            {melhorDia && <div className="kpi"><small>Melhor dia</small><b className="num">{fmtV(melhorDia[1])}</b><span>{diaLabel(melhorDia[0])}</span></div>}
+            {periodo === "ano" && melhorMes
+              ? <div className="kpi"><small>Melhor mês</small><b className="num">{fmtCompact(melhorMes[1])}</b><span>{MESES[Number(melhorMes[0].split("-")[1]) - 1]}</span></div>
+              : <div className="kpi"><small>Média por dia</small><b className="num">{fmtCompact(diasTrabalhados ? total / diasTrabalhados : 0)}</b><span>nos dias com atendimento</span></div>}
+          </div>
 
-      {/* Formas de pagamento */}
-      {Object.keys(porPag).length > 0 && (
-        <div style={S.card}>
-          <p style={S.sectionTitle}>Por forma de pagamento</p>
-          {Object.entries(porPag).sort((a,b)=>b[1]-a[1]).map(([f,v])=>(
-            <div key={f} style={{ display:"flex", alignItems:"center", justifyContent:"space-between", padding:"11px 0", borderBottom:`1px solid ${C.grayLight}` }}>
-              <div style={{ display:"flex", alignItems:"center", gap:10 }}>
-                <div style={{ width:10, height:10, borderRadius:"50%", background:CORES_PAG[f]||C.gray }}/>
-                <span style={{ fontSize:15, color:C.text, fontWeight:"bold" }}>{f}</span>
-              </div>
-              <div style={{ textAlign:"right" }}>
-                <span style={{ fontSize:20, fontWeight:"bold", color:C.brown, fontStyle:"italic" }}>{fmt(v)}</span>
-                <span style={{ fontSize:12, color:C.gray, marginLeft:8 }}>{Math.round(v/total*100)}%</span>
+          <section className="card" aria-label="Por forma de pagamento">
+            <div className="card-h"><h3>Por forma de pagamento</h3></div>
+            <div className="card-b">
+              <div className="stack">{pagOrdenado.map(([f, v]) => <i key={f} style={{ width: `${(v / total) * 100}%`, background: pagInfo(f).cor }} />)}</div>
+              <div className="legend">
+                {pagOrdenado.map(([f, v]) => (
+                  <div key={f}><i style={{ background: pagInfo(f).cor }} />{f}<em>{Math.round((v / total) * 100)}%</em><span>{fmtV(v)}</span></div>
+                ))}
               </div>
             </div>
-          ))}
-        </div>
-      )}
+          </section>
 
-      {melhorDia && (
-        <div style={{ ...S.card, display:"flex", justifyContent:"space-between", alignItems:"center" }}>
-          <div>
-            <p style={S.sectionTitle}>✦ Melhor dia</p>
-            <p style={{ margin:0, fontSize:14, color:C.text, fontWeight:"bold" }}>{dateLabel(melhorDia[0])}</p>
-          </div>
-          <span style={{ ...S.valorGold, fontSize:20 }}>{fmt(melhorDia[1])}</span>
-        </div>
-      )}
-
-      {periodo==="ano" && melhorMes && (
-        <div style={{ ...S.card, display:"flex", justifyContent:"space-between", alignItems:"center" }}>
-          <div>
-            <p style={S.sectionTitle}>✦ Melhor mês</p>
-            <p style={{ margin:0, fontSize:14, color:C.text, fontWeight:"bold" }}>{MESES[Number(melhorMes[0].split("-")[1])-1]}</p>
-          </div>
-          <span style={{ ...S.valorGold, fontSize:20 }}>{fmt(melhorMes[1])}</span>
-        </div>
-      )}
-
-      {periodo==="ano" && (
-        <div style={S.card}>
-          <p style={S.sectionTitle}>Faturamento mensal</p>
-          <div style={{ display:"flex", alignItems:"flex-end", gap:3, height:100 }}>
-            {mesesAno.map((m,i)=>{
-              const v=porMes[m]||0;
-              const h=Math.max((v/maxMes)*90,v>0?10:2);
-              return (
-                <div key={m} style={{ flex:1, display:"flex", flexDirection:"column", alignItems:"center", gap:3 }}>
-                  <div style={{ width:"100%", height:h, background:v>0?`linear-gradient(to top,${C.gold},${C.goldLight})`:C.grayLight, borderRadius:"4px 4px 0 0", transition:"height 0.3s" }}/>
-                  <span style={{ fontSize:7, color:C.gray, fontWeight:"bold" }}>{MESES[i].slice(0,3)}</span>
+          {periodo === "ano" && (
+            <section className="card" aria-label="Faturamento mensal">
+              <div className="card-h"><h3>Faturamento mensal</h3><span style={{ fontSize:12, color:"var(--text-3)" }}>R$</span></div>
+              <div className="card-b">
+                <div className="bars">
+                  {mesesAno.map((m, i) => {
+                    const v = porMes[m] || 0;
+                    const h = v > 0 ? Math.max((v / maxMes) * 110, 6) : 3;
+                    return (
+                      <div key={m} className={"b" + (v === 0 ? " zero" : melhorMes && melhorMes[0] === m ? " top" : "")}>
+                        {v > 0 && <em>{fmtK(v)}</em>}
+                        <i style={{ height: h }} />
+                        <small>{MESES_CURTOS[i]}</small>
+                      </div>
+                    );
+                  })}
                 </div>
-              );
-            })}
-          </div>
-        </div>
-      )}
+              </div>
+            </section>
+          )}
 
-      {rankCat.length > 0 && (
-        <div style={S.card}>
-          <p style={S.sectionTitle}>Por categoria</p>
-          {rankCat.map(([cat,val])=>(
-            <div key={cat} style={{ display:"flex", justifyContent:"space-between", padding:"10px 0", borderBottom:`1px solid ${C.grayLight}` }}>
-              <span style={{ fontSize:15, color:C.text, fontWeight:"bold" }}>{cat}</span>
-              <span style={{ ...S.valorGold, fontSize:17 }}>{fmt(val)}</span>
-            </div>
-          ))}
-        </div>
-      )}
+          {rankServicos.length > 0 && (
+            <section className="card" aria-label="Serviços mais feitos">
+              <div className="card-h"><h3>Serviços mais feitos</h3></div>
+              <div className="card-b rank">
+                {rankServicos.map(([nome, qtd]) => (
+                  <div className="rank-it" key={nome}>
+                    <div><span>{nome}</span><b>{qtd}×</b></div>
+                    <div className="track"><i style={{ width: `${(qtd / rankServicos[0][1]) * 100}%` }} /></div>
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
 
-      {rankServicos.length > 0 && (
-        <div style={S.card}>
-          <p style={S.sectionTitle}>Serviços mais realizados</p>
-          {rankServicos.map(([nome,qtd],idx)=>(
-            <div key={nome} style={{ display:"flex", alignItems:"center", gap:12, padding:"10px 0", borderBottom:`1px solid ${C.grayLight}` }}>
-              <span style={{ color:idx===0?C.gold:C.gray, fontSize:14, minWidth:18, textAlign:"center", fontStyle:"italic", fontWeight:"bold" }}>{idx===0?"★":idx+1}</span>
-              <span style={{ flex:1, fontSize:14, color:C.text, fontWeight:"bold" }}>{nome}</span>
-              <span style={{ background:C.goldPale, color:C.brownLight, borderRadius:20, padding:"4px 12px", fontSize:13, fontWeight:"bold" }}>{qtd}×</span>
-            </div>
-          ))}
-        </div>
-      )}
-
-      {count===0 && (
-        <div style={{ ...S.card, textAlign:"center", padding:40 }}>
-          <p style={{ color:C.gray, fontStyle:"italic", fontSize:15 }}>Nenhum atendimento neste período.</p>
-        </div>
+          {rankCat.length > 0 && (
+            <section className="card" aria-label="Por categoria">
+              <div className="card-h"><h3>Por categoria</h3></div>
+              {rankCat.map(([c, v]) => (
+                <div className="row" key={c} style={{ minHeight:56 }}>
+                  <div className="r-main"><b>{c}</b><small>{Math.round((v / total) * 100)}% do faturamento</small></div>
+                  <div className="r-val">{fmtV(v)}</div>
+                </div>
+              ))}
+            </section>
+          )}
+        </>
       )}
     </div>
   );
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
-// ABA CONFIG
+// ABA AJUSTES
 // ══════════════════════════════════════════════════════════════════════════════
-function AbaConfig({ servicos, salvarServicos, atendimentos, salvarAtendimentos, onLogout, usuario, ultimoBackup }) {
-  const [aba, setAba] = useState("precos");
-  const [msgImport, setMsgImport] = useState("");
-  const inputImportRef = useRef(null);
+function AbaAjustes({ servicos, salvarServicos, atendimentos, salvarAtendimentos, onLogout, usuario, syncStatus, ultimoBackup, tema, setTema, onEditar }) {
+  const { toast, confirmar } = useUI();
+  const [sub, setSub] = useState(null);
   const [editId, setEditId] = useState(null);
   const [editPreco, setEditPreco] = useState("");
-  const [editandoId, setEditandoId] = useState(null);
-  const [editForm, setEditForm] = useState({});
   const [busca, setBusca] = useState("");
+  const [msgImport, setMsgImport] = useState(null);
+  const inputImportRef = useRef(null);
+
+  useEffect(() => { window.scrollTo(0, 0); }, [sub]);
 
   function salvarPreco(id) {
-    const v=parseFloat(editPreco.replace(",","."));
-    if(!v||v<0) return;
-    salvarServicos(servicos.map(s=>s.id===id?{...s,preco:v}:s));
+    const v = lerValor(editPreco);
+    if (!v || v < 0) return;
+    salvarServicos(servicos.map(s => s.id === id ? { ...s, preco: v } : s));
     setEditId(null);
-  }
-
-  function iniciarEdicao(a) {
-    setEditandoId(a.id);
-    setEditForm({ servicoNome:a.servicoNome, valor:String(a.valor), formaPagamento:a.formaPagamento||"PIX", cliente:a.cliente||"", obs:a.obs||"" });
-  }
-
-  function salvarEdicao(id) {
-    const valor=parseFloat(String(editForm.valor).replace(",","."));
-    if(!valor||valor<=0){ alert("Valor inválido."); return; }
-    salvarAtendimentos(atendimentos.map(a=>a.id===id?{...a,valor,servicoNome:editForm.servicoNome,formaPagamento:editForm.formaPagamento,cliente:editForm.cliente,obs:editForm.obs}:a));
-    setEditandoId(null);
-  }
-
-  function excluirAtend(id) {
-    if(!confirm("Excluir este atendimento?")) return;
-    salvarAtendimentos(atendimentos.filter(a=>a.id!==id));
+    toast("Preço atualizado");
   }
 
   function exportarCSV() {
-    const header="Data,Serviço,Categoria,Forma de Pagamento,Cliente,Valor,Obs";
-    const rows=atendimentos.map(a=>`${a.data},"${a.servicoNome}","${a.categoria||""}","${a.formaPagamento||""}","${a.cliente||""}",${a.valor},"${a.obs||""}"`);
-    const csv=[header,...rows].join("\n");
-    const blob=new Blob(["\uFEFF"+csv],{type:"text/csv;charset=utf-8;"});
-    const url=URL.createObjectURL(blob);
-    const link=document.createElement("a");
-    link.href=url; link.download=`studio-val-pinheiro-${today()}.csv`; link.click();
+    const header = "Data,Serviço,Categoria,Forma de Pagamento,Cliente,Valor,Obs";
+    const rows = atendimentos.map(a => `${a.data},"${a.servicoNome}","${a.categoria || ""}","${a.formaPagamento || ""}","${a.cliente || ""}",${a.valor},"${a.obs || ""}"`);
+    const csv = [header, ...rows].join("\n");
+    const blob = new Blob(["﻿" + csv], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url; link.download = `studio-val-pinheiro-${today()}.csv`; link.click();
   }
 
   // Backup completo: todos os atendimentos e serviços, exatamente como estão salvos
   async function exportarJSON() {
     const dados = {
-      app: "Studio Val Pinheiro",
-      tipo: "backup-completo",
-      versao: 1,
-      exportadoEm: new Date().toISOString(),
-      conta: usuario ? usuario.email : null,
-      totalAtendimentos: atendimentos.length,
-      atendimentos,
-      servicos,
+      app: "Studio Val Pinheiro", tipo: "backup-completo", versao: 1,
+      exportadoEm: new Date().toISOString(), conta: usuario ? usuario.email : null,
+      totalAtendimentos: atendimentos.length, atendimentos, servicos,
     };
     const nome = `studio-val-pinheiro-backup-${today()}.json`;
-    const blob = new Blob([JSON.stringify(dados, null, 2)], { type:"application/json" });
-    // No iPhone abre o menu de compartilhar: "Salvar em Arquivos", Google Drive, WhatsApp...
+    const blob = new Blob([JSON.stringify(dados, null, 2)], { type: "application/json" });
     try {
-      const arquivo = new File([blob], nome, { type:"application/json" });
-      if (navigator.canShare && navigator.canShare({ files:[arquivo] })) {
-        await navigator.share({ files:[arquivo], title:nome });
+      const arquivo = new File([blob], nome, { type: "application/json" });
+      if (navigator.canShare && navigator.canShare({ files: [arquivo] })) {
+        await navigator.share({ files: [arquivo], title: nome });
         return;
       }
-    } catch(e) {
+    } catch (e) {
       if (e && e.name === "AbortError") return;
     }
     const url = URL.createObjectURL(blob);
@@ -999,7 +937,7 @@ function AbaConfig({ servicos, salvarServicos, atendimentos, salvarAtendimentos,
     e.target.value = "";
     if (!arquivo) return;
     const leitor = new FileReader();
-    leitor.onload = () => {
+    leitor.onload = async () => {
       try {
         const dados = JSON.parse(leitor.result);
         const lista = Array.isArray(dados) ? dados : dados.atendimentos;
@@ -1008,159 +946,148 @@ function AbaConfig({ servicos, salvarServicos, atendimentos, salvarAtendimentos,
         const existentes = new Set(atendimentos.map(a => String(a.id)));
         const novos = validos.filter(a => !existentes.has(String(a.id)));
         if (novos.length === 0) {
-          setMsgImport(`Nada novo para adicionar: os ${validos.length} atendimentos do arquivo já estão no app.`);
+          setMsgImport({ ok: true, txt: `Nada novo para adicionar: os ${validos.length} atendimentos do arquivo já estão no app.` });
           return;
         }
-        if (!confirm(`Adicionar ${novos.length} atendimento(s) do backup?\n\nNenhum registro atual será apagado ou alterado.`)) return;
+        const ok = await confirmar({ titulo: `Adicionar ${novos.length} atendimento${novos.length > 1 ? "s" : ""}?`, texto: "Nenhum registro atual será apagado ou alterado.", ok: "Adicionar", icone: "up" });
+        if (!ok) return;
         salvarAtendimentos([...atendimentos, ...novos]);
         if (!Array.isArray(dados) && Array.isArray(dados.servicos)) {
           const ids = new Set(servicos.map(s => s.id));
           const extras = dados.servicos.filter(s => s && s.id && !ids.has(s.id));
           if (extras.length) salvarServicos([...servicos, ...extras]);
         }
-        setMsgImport(`✓ ${novos.length} atendimento(s) adicionados. Total agora: ${atendimentos.length + novos.length}.`);
+        setMsgImport({ ok: true, txt: `${novos.length} atendimento${novos.length > 1 ? "s" : ""} adicionado${novos.length > 1 ? "s" : ""}. Total agora: ${atendimentos.length + novos.length}.` });
       } catch {
-        setMsgImport("Não consegui ler este arquivo. Escolha o backup .json salvo pelo próprio app.");
+        setMsgImport({ ok: false, txt: "Não consegui ler este arquivo. Escolha o backup .json salvo pelo próprio app." });
       }
     };
     leitor.readAsText(arquivo);
   }
 
-  const listaFiltrada = busca
-    ? atendimentos.filter(a=>a.servicoNome.toLowerCase().includes(busca.toLowerCase())||a.data.includes(busca)||(a.cliente||"").toLowerCase().includes(busca.toLowerCase()))
-    : atendimentos;
+  const voltar = (titulo) => (
+    <header className="page-head">
+      <button className="icon-btn" onClick={() => { setSub(null); setEditId(null); }} aria-label="Voltar"><Icon n="back" /></button>
+      <div className="ph-main"><h1>{titulo}</h1></div>
+    </header>
+  );
 
-  return (
-    <div style={{ paddingBottom:100 }}>
-      <div style={S.card}>
-        <div style={{ display:"flex", gap:8, flexWrap:"wrap" }}>
-          {["precos","historico","backup","conta"].map(a=>(
-            <button key={a} style={S.pill(aba===a)} onClick={()=>setAba(a)}>
-              {a==="precos"?"Preços":a==="historico"?"Histórico":a==="backup"?"Backup":"Conta"}
-            </button>
-          ))}
-        </div>
+  // ── Tabela de preços ──
+  if (sub === "precos") {
+    const cats = [...new Set(servicos.filter(s => !s.precoLivre).map(s => s.categoria))];
+    return (
+      <div className="page">
+        {voltar("Tabela de preços")}
+        <p style={{ color:"var(--text-2)", fontSize:14, marginTop:-8 }}>Toque num serviço para mudar o preço. Vale para os próximos atendimentos.</p>
+        {cats.map(c => (
+          <section className="card" key={c} aria-label={c}>
+            <div className="card-h"><h3>{c}</h3></div>
+            {servicos.filter(s => s.categoria === c && !s.precoLivre).map(sv => editId === sv.id ? (
+              <div className="row sel" key={sv.id} style={{ flexWrap:"wrap" }}>
+                <div className="r-main" style={{ flexBasis:"100%" }}><b>{sv.nome}</b></div>
+                <div className="input money-input" style={{ flex:1, minHeight:52 }}>
+                  <span>R$</span><input value={editPreco} onChange={e => setEditPreco(e.target.value)} inputMode="decimal" autoFocus aria-label={`Novo preço de ${sv.nome}`} style={{ fontSize:22 }} onKeyDown={e => { if (e.key === "Enter") salvarPreco(sv.id); }} />
+                </div>
+                <button className="icon-btn" onClick={() => setEditId(null)} aria-label="Cancelar"><Icon n="x" /></button>
+                <button className="btn btn-primary" onClick={() => salvarPreco(sv.id)}><Icon n="check" />Salvar</button>
+              </div>
+            ) : (
+              <button className="row" key={sv.id} onClick={() => { setEditId(sv.id); setEditPreco(String(sv.preco).replace(".", ",")); }}>
+                <div className="r-main"><b>{sv.nome}</b></div>
+                <div className="r-val">{fmtV(sv.preco)}</div>
+                <Icon n="edit" className="i chev" />
+              </button>
+            ))}
+          </section>
+        ))}
       </div>
+    );
+  }
 
-      {aba==="precos" && (
-        <div style={S.card}>
-          <p style={S.sectionTitle}>Editar preços dos serviços</p>
-          {["Básicos","Alongamento em Gel","Extras","Cursos"].map(categoria=>{
-            const svs=servicos.filter(s=>s.categoria===categoria&&!s.precoLivre);
-            if(!svs.length) return null;
-            return (
-              <div key={categoria}>
-                <p style={{ fontSize:12, letterSpacing:2, textTransform:"uppercase", color:C.brownLight, margin:"18px 0 10px", fontWeight:"bold" }}>{categoria}</p>
-                {svs.map(sv=>(
-                  <div key={sv.id} style={{ display:"flex", alignItems:"center", justifyContent:"space-between", padding:"11px 0", borderBottom:`1px solid ${C.grayLight}`, gap:8 }}>
-                    <span style={{ fontSize:14, color:C.text, flex:1, fontWeight:"bold" }}>{sv.nome}</span>
-                    {editId===sv.id
-                      ? <div style={{ display:"flex", gap:6, alignItems:"center" }}>
-                          <input style={{ ...S.input, width:90, padding:"8px 10px", fontSize:16, fontWeight:"bold" }} value={editPreco} onChange={e=>setEditPreco(e.target.value)} type="number" inputMode="decimal" autoFocus/>
-                          <button onClick={()=>salvarPreco(sv.id)} style={{ ...S.btn.primary, width:"auto", padding:"8px 14px", fontSize:13 }}>✓</button>
-                          <button onClick={()=>setEditId(null)} style={{ ...S.btn.ghost, padding:"8px 10px" }}>✕</button>
-                        </div>
-                      : <div style={{ display:"flex", gap:8, alignItems:"center" }}>
-                          <span style={{ ...S.valorGold, fontSize:17 }}>{fmt(sv.preco)}</span>
-                          <button onClick={()=>{ setEditId(sv.id); setEditPreco(String(sv.preco)); }} style={{ background:"none", border:"none", cursor:"pointer", color:C.gray, padding:4, fontSize:16 }}>✎</button>
-                        </div>
-                    }
-                  </div>
-                ))}
-              </div>
-            );
-          })}
+  // ── Histórico ──
+  if (sub === "historico") {
+    const q = busca.toLowerCase();
+    const lista = busca
+      ? atendimentos.filter(a => a.servicoNome.toLowerCase().includes(q) || a.data.includes(busca) || (a.cliente || "").toLowerCase().includes(q))
+      : atendimentos;
+    return (
+      <div className="page">
+        {voltar("Histórico")}
+        <div className="input" style={{ display:"flex", alignItems:"center", gap:8 }}>
+          <Icon n="search" style={{ color:"var(--text-3)" }} />
+          <input value={busca} onChange={e => setBusca(e.target.value)} placeholder="Buscar serviço, cliente ou data" aria-label="Buscar" style={{ border:0, outline:0, background:"transparent", flex:1, minWidth:0, fontSize:16 }} />
+          {busca && <button className="icon-btn" style={{ width:36, height:36, background:"transparent" }} onClick={() => setBusca("")} aria-label="Limpar busca"><Icon n="x" className="i i-sm" /></button>}
         </div>
-      )}
+        <p style={{ fontSize:13, color:"var(--text-3)" }}>{lista.length} de {atendimentos.length} atendimentos{lista.length > 500 ? " · mostrando os 500 primeiros" : ""}</p>
+        <section className="card">
+          {lista.length === 0
+            ? <div className="empty"><div className="e-ic"><Icon n="search" /></div><h3>Nada encontrado</h3><p>Tente outro nome de cliente ou serviço.</p></div>
+            : lista.slice(0, 500).map(a => <LinhaAtendimento key={a.id} a={a} mostrarData onClick={() => onEditar(a, { comServico:true })} />)}
+        </section>
+      </div>
+    );
+  }
 
-      {aba==="historico" && (
-        <div style={S.card}>
-          <p style={S.sectionTitle}>Histórico completo ({atendimentos.length})</p>
-          <input style={{ ...S.input, marginBottom:14 }} placeholder="Buscar por serviço, data ou cliente..." value={busca} onChange={e=>setBusca(e.target.value)}/>
-          {listaFiltrada.length===0
-            ? <p style={{ color:C.gray, fontStyle:"italic" }}>Nenhum registro encontrado.</p>
-            : listaFiltrada.slice(0,500).map(a=>(
-              <div key={a.id} style={{ padding:"12px 0", borderBottom:`1px solid ${C.grayLight}` }}>
-                {editandoId===a.id ? (
-                  <div style={{ background:C.cream, borderRadius:10, padding:12 }}>
-                    <label style={S.label}>Serviço</label>
-                    <input style={{ ...S.input, marginBottom:10 }} value={editForm.servicoNome} onChange={e=>setEditForm({...editForm,servicoNome:e.target.value})}/>
-                    <label style={S.label}>Valor (R$)</label>
-                    <input style={{ ...S.input, fontSize:18, fontWeight:"bold", color:C.gold, marginBottom:10 }} type="number" value={editForm.valor} onChange={e=>setEditForm({...editForm,valor:e.target.value})} inputMode="decimal"/>
-                    <label style={S.label}>Forma de pagamento</label>
-                    <div style={{ display:"flex", gap:6, marginBottom:10 }}>
-                      {FORMAS_PAGAMENTO.map(f=>(
-                        <button key={f} onClick={()=>setEditForm({...editForm,formaPagamento:f})} style={{ ...S.pill(editForm.formaPagamento===f), flex:1, fontSize:12 }}>{f}</button>
-                      ))}
-                    </div>
-                    <label style={S.label}>Cliente</label>
-                    <input style={{ ...S.input, marginBottom:10 }} value={editForm.cliente} onChange={e=>setEditForm({...editForm,cliente:e.target.value})}/>
-                    <div style={{ display:"flex", gap:8 }}>
-                      <button onClick={()=>salvarEdicao(a.id)} style={{ ...S.btn.primary, fontSize:13, padding:"10px" }}>✓ Salvar</button>
-                      <button onClick={()=>setEditandoId(null)} style={{ ...S.btn.ghost, padding:"10px 14px" }}>Cancelar</button>
-                    </div>
-                  </div>
-                ) : (
-                  <div style={{ display:"flex", alignItems:"flex-start", gap:8 }}>
-                    <div style={{ flex:1 }}>
-                      <p style={{ margin:0, fontSize:14, color:C.text, fontWeight:"bold" }}>{a.servicoNome}</p>
-                      <p style={{ margin:"3px 0 0", fontSize:12, color:C.gray }}>{a.data} {a.cliente?`· ${a.cliente}`:""}</p>
-                      {a.formaPagamento && <span style={{ fontSize:11, background:C.goldPale, color:C.brownLight, borderRadius:10, padding:"2px 8px", marginTop:3, display:"inline-block" }}>{a.formaPagamento}</span>}
-                    </div>
-                    <span style={{ ...S.valorGold, fontSize:17 }}>{fmt(a.valor)}</span>
-                    <button onClick={()=>iniciarEdicao(a)} style={{ background:"none", border:"none", cursor:"pointer", color:C.gray, padding:4, fontSize:16 }}>✎</button>
-                    <button onClick={()=>excluirAtend(a.id)} style={{ background:"none", border:"none", cursor:"pointer", color:"#C0392B", padding:4, fontSize:16 }}>🗑</button>
-                  </div>
-                )}
-              </div>
-            ))
-          }
-        </div>
-      )}
+  // ── Backup ──
+  if (sub === "backup") {
+    return (
+      <div className="page">
+        {voltar("Backup e dados")}
+        <section className="card">
+          <div className="setting"><div className="ic-box ic-pri"><Icon n="list" /></div><div className="s-main"><b>{atendimentos.length} atendimentos</b><small>Total geral {fmt(atendimentos.reduce((s, a) => s + a.valor, 0))}</small></div></div>
+          <div className="setting"><div className="ic-box ic-ok"><Icon n="shield" /></div><div className="s-main"><b>Cópia automática na nuvem</b><small>{ultimoBackup ? `Última: ${ultimoBackup.split("-").reverse().join("/")}` : "Feita ao abrir o app"}</small></div></div>
+          <div className="setting"><div className="ic-box"><Icon n="cloud" /></div><div className="s-main"><b>{usuario ? "Sincronizado com o Google" : "Salvo só neste celular"}</b><small>{usuario ? usuario.email : "Entre com Google para guardar na nuvem"}</small></div></div>
+        </section>
+        <button className="btn btn-primary btn-lg btn-block" onClick={exportarJSON}><Icon n="down" />Salvar backup completo (.json)</button>
+        <button className="btn btn-secondary btn-block" onClick={exportarCSV}><Icon n="down" />Exportar planilha (.csv)</button>
+        <button className="btn btn-secondary btn-block" onClick={() => inputImportRef.current && inputImportRef.current.click()}><Icon n="up" />Restaurar backup (.json)</button>
+        <input ref={inputImportRef} type="file" accept=".json,application/json" onChange={importarJSON} style={{ display:"none" }} />
+        {msgImport && <div className={"banner " + (msgImport.ok ? "bn-ok" : "bn-err")} role="status"><Icon n={msgImport.ok ? "check" : "alert"} /><span>{msgImport.txt}</span></div>}
+        <p className="help" style={{ alignItems:"flex-start" }}><Icon n="shield" className="i i-sm" style={{ marginTop:2 }} />O backup .json guarda tudo e serve para levar os dados para outra conta. Restaurar só adiciona o que falta: nada que já está no app é apagado.</p>
+      </div>
+    );
+  }
 
-      {aba==="backup" && (
-        <div style={S.card}>
-          <p style={S.sectionTitle}>Backup dos dados</p>
-          <p style={{ fontSize:14, color:C.gray, lineHeight:1.7, marginBottom:20 }}>O backup completo (.json) guarda tudo e serve para restaurar os dados em outra conta. A planilha (.csv) é para abrir no Excel ou Google Sheets.</p>
-          <button style={S.btn.primary} onClick={exportarJSON}>↓ Salvar backup completo (.json)</button>
-          <button style={{ ...S.btn.ghost, width:"100%", marginTop:10 }} onClick={exportarCSV}>↓ Exportar planilha CSV</button>
-          <button style={{ ...S.btn.ghost, width:"100%", marginTop:10 }} onClick={() => inputImportRef.current && inputImportRef.current.click()}>↑ Restaurar backup (.json)</button>
-          <input ref={inputImportRef} type="file" accept=".json,application/json" onChange={importarJSON} style={{ display:"none" }}/>
-          {msgImport && <p style={{ fontSize:13, color:C.brown, lineHeight:1.6, margin:"12px 0 0", fontWeight:"bold" }}>{msgImport}</p>}
-          <p style={{ fontSize:12, color:C.gray, lineHeight:1.6, margin:"10px 0 0" }}>Restaurar só adiciona o que falta. Nada que já está no app é apagado.</p>
-          <div style={{ ...S.divider, margin:"24px 0" }}/>
-          <div style={{ background:C.goldPale, borderRadius:10, padding:16 }}>
-            <p style={{ margin:0, fontSize:13, color:C.brownLight, lineHeight:1.8 }}>
-              📊 <strong>{atendimentos.length}</strong> atendimentos registrados<br/>
-              💰 Total geral: <strong>{fmt(atendimentos.reduce((s,a)=>s+a.valor,0))}</strong><br/>
-              ☁️ {usuario?"Dados sincronizados com Google":"Dados salvos localmente"}<br/>
-              🛡️ Cópia automática na nuvem: <strong>{ultimoBackup ? ultimoBackup.split("-").reverse().join("/") : "feita ao abrir o app"}</strong>
-            </p>
+  // ── Tela principal ──
+  const inicial = ((usuario && usuario.displayName) || "Val").trim().charAt(0).toUpperCase();
+  return (
+    <div className="page">
+      <header className="page-head"><div className="ph-main"><h1>Ajustes</h1></div></header>
+
+      <section className="card">
+        <div className="setting">
+          <div className="avatar">{usuario && usuario.photoURL ? <img src={usuario.photoURL} alt="" referrerPolicy="no-referrer" /> : inicial}</div>
+          <div className="s-main">
+            <b>{usuario ? (usuario.displayName || "Conta Google") : "Sem conta conectada"}</b>
+            <small>{usuario ? usuario.email : "Dados salvos só neste celular"}</small>
+            <SyncTag status={syncStatus} usuario={usuario} />
           </div>
         </div>
-      )}
+      </section>
 
-      {aba==="conta" && (
-        <div style={S.card}>
-          <p style={S.sectionTitle}>Minha conta</p>
-          {usuario
-            ? <>
-                <div style={{ display:"flex", alignItems:"center", gap:16, marginBottom:24 }}>
-                  {usuario.photoURL && <img src={usuario.photoURL} style={{ width:54, height:54, borderRadius:"50%", border:`2px solid ${C.gold}` }} alt="foto"/>}
-                  <div>
-                    <p style={{ margin:0, fontSize:16, color:C.brown, fontWeight:"bold" }}>{usuario.displayName}</p>
-                    <p style={{ margin:"4px 0 0", fontSize:13, color:C.gray }}>{usuario.email}</p>
-                  </div>
-                </div>
-                <div style={{ background:C.goldPale, borderRadius:10, padding:14, marginBottom:20 }}>
-                  <p style={{ margin:0, fontSize:13, color:C.brownLight }}>☁️ Seus dados estão salvos na nuvem do Google e ficam seguros para sempre.</p>
-                </div>
-                <button style={{ ...S.btn.ghost, width:"100%" }} onClick={onLogout}>Sair da conta</button>
-              </>
-            : <p style={{ color:C.gray, fontSize:14, lineHeight:1.7 }}>Modo offline — dados salvos neste dispositivo.</p>
-          }
+      <section className="card" aria-label="Aparência">
+        <div className="card-h"><h3>Aparência</h3></div>
+        <div className="card-b">
+          <div className="seg" role="radiogroup" aria-label="Tema">
+            <button role="radio" aria-checked={tema === "light"} className={tema === "light" ? "on" : ""} onClick={() => setTema("light")}><Icon n="sun" className="i i-sm" />Claro</button>
+            <button role="radio" aria-checked={tema === "dark"} className={tema === "dark" ? "on" : ""} onClick={() => setTema("dark")}><Icon n="moon" className="i i-sm" />Escuro</button>
+          </div>
         </div>
+      </section>
+
+      <section className="card" aria-label="Studio">
+        <div className="card-h"><h3>Studio</h3></div>
+        <button className="setting" onClick={() => setSub("precos")}><div className="ic-box"><Icon n="tag" /></div><div className="s-main"><b>Tabela de preços</b><small>Tabela {TABELA_VERSAO} · {servicos.filter(s => !s.precoLivre).length} serviços</small></div><Icon n="chev" className="i chev" /></button>
+        <button className="setting" onClick={() => setSub("historico")}><div className="ic-box"><Icon n="clock" /></div><div className="s-main"><b>Histórico completo</b><small>{atendimentos.length} atendimentos</small></div><Icon n="chev" className="i chev" /></button>
+        <button className="setting" onClick={() => setSub("backup")}><div className="ic-box"><Icon n="shield" /></div><div className="s-main"><b>Backup e dados</b><small>{ultimoBackup ? `Cópia na nuvem de ${ultimoBackup.split("-").reverse().join("/")}` : "Salvar, exportar e restaurar"}</small></div><Icon n="chev" className="i chev" /></button>
+      </section>
+
+      {usuario && (
+        <section className="card">
+          <button className="setting danger" onClick={onLogout}><div className="ic-box ic-err"><Icon n="logout" /></div><div className="s-main"><b>Sair da conta</b><small>Seus dados continuam salvos na nuvem</small></div></button>
+        </section>
       )}
+      <p style={{ textAlign:"center", fontSize:12, color:"var(--text-3)" }}>Studio Val 2.0</p>
     </div>
   );
 }
@@ -1168,6 +1095,14 @@ function AbaConfig({ servicos, salvarServicos, atendimentos, salvarAtendimentos,
 // ══════════════════════════════════════════════════════════════════════════════
 // APP PRINCIPAL
 // ══════════════════════════════════════════════════════════════════════════════
+function temaInicial() {
+  try {
+    const s = localStorage.getItem("vp_tema");
+    if (s === "light" || s === "dark") return s;
+  } catch {}
+  return window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+}
+
 export default function App() {
   const [aba, setAba] = useState("inicio");
   const [usuario, setUsuario] = useState(null);
@@ -1175,19 +1110,51 @@ export default function App() {
   const [firebaseError, setFirebaseError] = useState("");
   const [loadingAuth, setLoadingAuth] = useState(true);
   const [syncStatus, setSyncStatus] = useState("local");
+  const [tema, setTemaState] = useState(temaInicial);
 
   const [atendimentos, setAtendimentos] = useLocalStorage("vp_atendimentos", []);
   const [servicos, setServicos] = useLocalStorage("vp_servicos", SERVICOS_PADRAO);
 
+  const [registrar, setRegistrar] = useState(null);   // { data }
+  const [edicao, setEdicao] = useState(null);         // { a, comData, comServico, onSalvo }
+  const [toastState, setToastState] = useState(null);
+  const [confirmState, setConfirmState] = useState(null);
+  const toastTimer = useRef(null);
+
   const firebaseRef = useRef(null);
   const dbRef = useRef(null);
   const backupDiaRef = useRef(null);
+  const atendRef = useRef(atendimentos);
+  const servRef = useRef(servicos);
+  const usuarioRef = useRef(null);
   const [ultimoBackup, setUltimoBackup] = useState(() => {
     try { return localStorage.getItem("vp_ultimo_backup_nuvem") || ""; } catch { return ""; }
   });
 
+  useEffect(() => { atendRef.current = atendimentos; }, [atendimentos]);
+  useEffect(() => { servRef.current = servicos; }, [servicos]);
+  useEffect(() => { usuarioRef.current = usuario; }, [usuario]);
+
+  // ── Tema ──
+  useEffect(() => {
+    document.documentElement.setAttribute("data-theme", tema);
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute("content", tema === "dark" ? "#0E0C13" : "#F6F5F9");
+  }, [tema]);
+  function setTema(t) { setTemaState(t); try { localStorage.setItem("vp_tema", t); } catch {} }
+
+  // ── Avisos e confirmações ──
+  const toast = useCallback((msg, opts = {}) => {
+    clearTimeout(toastTimer.current);
+    setToastState({ msg, ...opts, k: Date.now() });
+    toastTimer.current = setTimeout(() => setToastState(null), opts.dur || 4000);
+  }, []);
+  const confirmar = useCallback((opts) => new Promise(res => setConfirmState({ ...opts, res })), []);
+  const responderConfirm = useCallback((v) => {
+    setConfirmState(cur => { if (cur) cur.res(v); return null; });
+  }, []);
+
   // Cópia de segurança diária na nuvem (documento separado, nunca sobrescreve os dados principais).
-  // Guarda o estado do primeiro uso de cada dia em usuarios/{uid}/dados/backup_AAAA-MM-DD.
   async function garantirBackupDoDia(uid, listaAtend, listaServ) {
     if (!dbRef.current || !uid || !Array.isArray(listaAtend) || listaAtend.length === 0) return;
     const hoje = today();
@@ -1208,7 +1175,7 @@ export default function App() {
       backupDiaRef.current = hoje;
       setUltimoBackup(hoje);
       try { localStorage.setItem("vp_ultimo_backup_nuvem", hoje); } catch {}
-    } catch(e) {
+    } catch (e) {
       backupDiaRef.current = null; // tenta de novo no próximo salvamento; não atrapalha o uso
     }
   }
@@ -1220,16 +1187,20 @@ export default function App() {
       "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore-compat.js",
     ];
     let loaded = 0;
-    scripts.forEach(src => {
+    let falhou = false;
+    // Carrega em ordem: auth e firestore dependem do app
+    function carregar(i) {
+      if (i >= scripts.length) { initFirebase(); return; }
       const s = document.createElement("script");
-      s.src = src;
-      s.onload = () => { loaded++; if (loaded === scripts.length) initFirebase(); };
-      s.onerror = () => { setFirebaseError("Erro ao carregar Firebase."); setLoadingAuth(false); };
+      s.src = scripts[i];
+      s.onload = () => { loaded++; carregar(i + 1); };
+      s.onerror = () => { if (falhou) return; falhou = true; setFirebaseError("Sem conexão com a nuvem agora. Os dados deste celular continuam disponíveis."); setLoadingAuth(false); };
       document.head.appendChild(s);
-    });
+    }
+    carregar(0);
     function initFirebase() {
       try {
-        window.firebase.initializeApp(FIREBASE_CONFIG);
+        if (!window.firebase.apps.length) window.firebase.initializeApp(FIREBASE_CONFIG);
         firebaseRef.current = window.firebase;
         dbRef.current = window.firebase.firestore();
         setFirebaseReady(true);
@@ -1238,8 +1209,8 @@ export default function App() {
           setLoadingAuth(false);
           if (user) carregarDadosNuvem(user.uid);
         });
-      } catch(e) {
-        setFirebaseError("Erro Firebase: " + e.message);
+      } catch (e) {
+        setFirebaseError("Erro ao conectar com a nuvem: " + e.message);
         setLoadingAuth(false);
       }
     }
@@ -1252,50 +1223,106 @@ export default function App() {
       const docAt = await dbRef.current.collection("usuarios").doc(uid).collection("dados").doc("atendimentos").get();
       const docSv = await dbRef.current.collection("usuarios").doc(uid).collection("dados").doc("servicos").get();
       const listaNuvem = docAt.exists ? (docAt.data().lista || []) : null;
-      if (listaNuvem) setAtendimentos(listaNuvem);
+      if (listaNuvem) { setAtendimentos(listaNuvem); atendRef.current = listaNuvem; }
       const servNuvem = docSv.exists ? (docSv.data().lista || []) : [];
       if (listaNuvem) garantirBackupDoDia(uid, listaNuvem, servNuvem);
       if (docSv.exists) {
-        // Mescla preços e serviços novos da tabela 2027 sem apagar customizações
-        const salvos = docSv.data().lista || SERVICOS_PADRAO;
-        const precosPadrao = Object.fromEntries(SERVICOS_PADRAO.map(s => [s.id, s]));
+        const d = docSv.data();
+        const salvos = d.lista || SERVICOS_PADRAO;
+        const padraoPorId = Object.fromEntries(SERVICOS_PADRAO.map(s => [s.id, s]));
+        // A tabela nova é aplicada uma única vez. Depois disso, valem os preços editados no app.
+        const tabelaJaAplicada = d.tabela === TABELA_VERSAO;
         const mesclados = [
-          // Atualiza preços dos serviços já existentes; adiciona novos da tabela padrão
           ...SERVICOS_PADRAO.map(padrao => {
             const salvo = salvos.find(s => s.id === padrao.id);
-            // Mantém customizações do usuário (precoEditavel), mas atualiza preço padrão
-            return salvo ? { ...salvo, preco: padrao.preco, nome: padrao.nome } : padrao;
+            if (!salvo) return padrao;
+            return tabelaJaAplicada ? salvo : { ...salvo, preco: padrao.preco, nome: padrao.nome };
           }),
-          // Mantém serviços customizados que não existem na tabela padrão
-          ...salvos.filter(s => !precosPadrao[s.id]),
+          // Mantém serviços personalizados que não existem na tabela padrão
+          ...salvos.filter(s => !padraoPorId[s.id]),
         ];
-        setServicos(mesclados);
-        // Salva na nuvem para persistir a atualização
-        salvarNaNuvem(uid, "servicos", mesclados);
+        setServicos(mesclados); servRef.current = mesclados;
+        if (!tabelaJaAplicada || mesclados.length !== salvos.length) salvarNaNuvem(uid, "servicos", mesclados);
       }
       setSyncStatus("synced");
-    } catch(e) { setSyncStatus("error"); }
+    } catch (e) { setSyncStatus("error"); }
   }
 
   async function salvarNaNuvem(uid, campo, dados) {
     if (!dbRef.current || !uid) return;
     setSyncStatus("syncing");
     try {
-      await dbRef.current.collection("usuarios").doc(uid).collection("dados").doc(campo).set({ lista: dados });
+      const doc = campo === "servicos" ? { lista: dados, tabela: TABELA_VERSAO } : { lista: dados };
+      await dbRef.current.collection("usuarios").doc(uid).collection("dados").doc(campo).set(doc);
       setSyncStatus("synced");
-    } catch(e) { setSyncStatus("error"); }
+    } catch (e) { setSyncStatus("error"); }
   }
 
   function salvarAtendimentos(lista) {
     // Antes da primeira alteração do dia, guarda uma cópia do estado anterior
-    if (usuario) garantirBackupDoDia(usuario.uid, atendimentos, servicos);
+    const u = usuarioRef.current;
+    if (u) garantirBackupDoDia(u.uid, atendRef.current, servRef.current);
+    atendRef.current = lista;
     setAtendimentos(lista);
-    if (usuario) salvarNaNuvem(usuario.uid, "atendimentos", lista);
+    if (u) salvarNaNuvem(u.uid, "atendimentos", lista);
   }
 
   function salvarServicos(lista) {
+    servRef.current = lista;
     setServicos(lista);
-    if (usuario) salvarNaNuvem(usuario.uid, "servicos", lista);
+    const u = usuarioRef.current;
+    if (u) salvarNaNuvem(u.uid, "servicos", lista);
+  }
+
+  function tentarSync() {
+    const u = usuarioRef.current;
+    if (!u) return;
+    salvarNaNuvem(u.uid, "atendimentos", atendRef.current);
+    salvarNaNuvem(u.uid, "servicos", servRef.current);
+  }
+
+  // ── Ações de atendimento ──
+  function registrarItens(itens, data) {
+    const base = Date.now();
+    const novos = itens.map((item, i) => ({ id: base + i, data, ...item }));
+    salvarAtendimentos([...novos, ...atendRef.current]);
+    setRegistrar(null);
+    const total = novos.reduce((s, a) => s + a.valor, 0);
+    const ids = new Set(novos.map(n => n.id));
+    const quem = novos.length === 1 ? (novos[0].cliente || novos[0].servicoNome) : `${novos.length} atendimentos`;
+    toast(`${quem} · ${fmtV(total)} registrado${novos.length > 1 ? "s" : ""}`, {
+      acao: { label: "Desfazer", fn: () => { salvarAtendimentos(atendRef.current.filter(a => !ids.has(a.id))); toast("Registro desfeito", { icone: "refresh" }); } },
+    });
+  }
+
+  function abrirEdicao(a, opts = {}) { setEdicao({ a, ...opts }); }
+
+  function salvarEdicao(mud) {
+    const { a, onSalvo } = edicao;
+    salvarAtendimentos(atendRef.current.map(x => x.id === a.id ? { ...x, ...mud } : x));
+    setEdicao(null);
+    if (onSalvo) onSalvo(mud);
+    toast("Atendimento atualizado");
+  }
+
+  async function excluirEdicao() {
+    const { a } = edicao;
+    const ok = await confirmar({ titulo: "Excluir atendimento?", texto: `${a.servicoNome} · ${fmtV(a.valor)}${a.cliente ? " · " + a.cliente : ""}\nO valor sai do faturamento de ${diaCurto(a.data)}.`, ok: "Excluir", perigo: true });
+    if (!ok) return;
+    const idx = atendRef.current.findIndex(x => x.id === a.id);
+    const removido = atendRef.current[idx];
+    salvarAtendimentos(atendRef.current.filter(x => x.id !== a.id));
+    setEdicao(null);
+    toast("Atendimento excluído", {
+      icone: "trash",
+      acao: { label: "Desfazer", fn: () => {
+        if (!removido || atendRef.current.some(x => x.id === removido.id)) return;
+        const lista = [...atendRef.current];
+        lista.splice(Math.min(idx, lista.length), 0, removido);
+        salvarAtendimentos(lista);
+        toast("Atendimento restaurado");
+      } },
+    });
   }
 
   async function login() {
@@ -1304,53 +1331,53 @@ export default function App() {
   }
 
   async function logout() {
-    if (!confirm("Sair da conta?")) return;
+    const ok = await confirmar({ titulo: "Sair da conta?", texto: "Seus dados continuam salvos na nuvem. Para voltar, é só entrar com Google de novo.", ok: "Sair", icone: "logout" });
+    if (!ok) return;
     await window.firebase.auth().signOut();
     setUsuario(null);
+    setAba("inicio");
   }
 
-  if (loadingAuth) return (
-    <div style={{ minHeight:"100vh", display:"flex", alignItems:"center", justifyContent:"center", background:C.cream, fontFamily:"'Georgia',serif" }}>
-      <div style={{ textAlign:"center" }}>
-        <div style={{ fontSize:48, marginBottom:16 }}>💅</div>
-        <p style={{ color:C.brown, fontStyle:"italic", fontSize:16 }}>Carregando Studio Val Pinheiro...</p>
-      </div>
+  function irPara(id) { setAba(id); window.scrollTo(0, 0); }
+
+  const ui = { toast, confirmar };
+
+  let conteudo;
+  if (loadingAuth) conteudo = <TelaCarregando />;
+  else if (firebaseReady && !usuario) conteudo = <TelaLogin onLogin={login} firebaseReady={firebaseReady} firebaseError={firebaseError} />;
+  else conteudo = (
+    <div className="app">
+      <main>
+        {aba === "inicio" && <AbaInicio atendimentos={atendimentos} usuario={usuario} syncStatus={syncStatus} onRegistrar={() => setRegistrar({ data: today() })} onEditar={abrirEdicao} onTentarSync={tentarSync} />}
+        {aba === "agenda" && <AbaAgenda atendimentos={atendimentos} onEditar={abrirEdicao} onLancar={(data) => setRegistrar({ data })} />}
+        {aba === "relatorios" && <AbaRelatorios atendimentos={atendimentos} onRegistrar={() => setRegistrar({ data: today() })} />}
+        {aba === "ajustes" && <AbaAjustes servicos={servicos} salvarServicos={salvarServicos} atendimentos={atendimentos} salvarAtendimentos={salvarAtendimentos} onLogout={logout} usuario={usuario} syncStatus={syncStatus} ultimoBackup={ultimoBackup} tema={tema} setTema={setTema} onEditar={abrirEdicao} />}
+      </main>
+
+      <nav className="tabbar" aria-label="Menu">
+        <button className={"tab" + (aba === "inicio" ? " on" : "")} aria-current={aba === "inicio" ? "page" : undefined} onClick={() => irPara("inicio")}><Icon n="home" />Início</button>
+        <button className={"tab" + (aba === "agenda" ? " on" : "")} aria-current={aba === "agenda" ? "page" : undefined} onClick={() => irPara("agenda")}><Icon n="cal" />Agenda</button>
+        <button className="tab-plus" onClick={() => setRegistrar({ data: today() })} aria-label="Registrar atendimento"><span><Icon n="plus" /></span></button>
+        <button className={"tab" + (aba === "relatorios" ? " on" : "")} aria-current={aba === "relatorios" ? "page" : undefined} onClick={() => irPara("relatorios")}><Icon n="chart" />Relatórios</button>
+        <button className={"tab" + (aba === "ajustes" ? " on" : "")} aria-current={aba === "ajustes" ? "page" : undefined} onClick={() => irPara("ajustes")}><Icon n="gear" />Ajustes</button>
+      </nav>
+
+      {registrar && <RegistrarSheet servicos={servicos} data={registrar.data} onClose={() => setRegistrar(null)} onSalvar={(itens) => registrarItens(itens, registrar.data)} />}
+      {edicao && <EditarSheet a={edicao.a} comData={edicao.comData} comServico={edicao.comServico} onClose={() => setEdicao(null)} onSalvar={salvarEdicao} onExcluir={excluirEdicao} />}
     </div>
   );
-
-  if (firebaseReady && !usuario) return (
-    <TelaLogin onLogin={login} firebaseReady={firebaseReady} firebaseError={firebaseError}/>
-  );
-
-  const abas = [
-    { id:"inicio", label:"Início", emoji:"🏠" },
-    { id:"calendario", label:"Agenda", emoji:"📅" },
-    { id:"relatorios", label:"Relatórios", emoji:"📊" },
-    { id:"config", label:"Config.", emoji:"⚙️" },
-  ];
 
   return (
-    <div style={S.app}>
-      <header style={S.header}>
-        <p style={S.logoTitle}>Studio Val Pinheiro</p>
-        <p style={S.logoSub}>
-          {syncStatus==="syncing"?"☁️ Sincronizando...":syncStatus==="synced"?"☁️ Salvo na nuvem":syncStatus==="error"?"⚠️ Erro de sync":usuario?"☁️ Online":"📱 Modo offline"}
-        </p>
-      </header>
-      <nav style={S.nav}>
-        {abas.map(a=>(
-          <button key={a.id} style={S.navBtn(aba===a.id)} onClick={()=>setAba(a.id)}>
-            <span style={{ fontSize:16 }}>{a.emoji}</span>
-            {a.label}
-          </button>
-        ))}
-      </nav>
-      <div>
-        {aba==="inicio" && <AbaInicio atendimentos={atendimentos} salvar={salvarAtendimentos} servicos={servicos} usuario={usuario}/>}
-        {aba==="calendario" && <AbaCalendario atendimentos={atendimentos} salvar={salvarAtendimentos} servicos={servicos}/>}
-        {aba==="relatorios" && <AbaRelatorios atendimentos={atendimentos}/>}
-        {aba==="config" && <AbaConfig servicos={servicos} salvarServicos={salvarServicos} atendimentos={atendimentos} salvarAtendimentos={salvarAtendimentos} onLogout={logout} usuario={usuario} ultimoBackup={ultimoBackup}/>}
-      </div>
-    </div>
+    <UI.Provider value={ui}>
+      {conteudo}
+      {toastState && (
+        <div className="toast" key={toastState.k} role="status" aria-live="polite">
+          <span className="t-ic"><Icon n={toastState.icone || "check"} className="i i-sm" style={{ strokeWidth:3 }} /></span>
+          <span className="t-msg">{toastState.msg}</span>
+          {toastState.acao && <button onClick={() => { const fn = toastState.acao.fn; setToastState(null); fn(); }}>{toastState.acao.label}</button>}
+        </div>
+      )}
+      {confirmState && <ConfirmSheet {...confirmState} onResposta={responderConfirm} />}
+    </UI.Provider>
   );
 }
