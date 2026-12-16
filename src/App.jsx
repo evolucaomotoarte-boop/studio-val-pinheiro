@@ -209,17 +209,18 @@ const PALAVRAS_SERVICO = [
 ];
 const PALAVRAS_SINAL = ["pg","pago","paga","pagou","sinal"];
 const PALAVRAS_GRATIS = ["gratis","gratuito","gratuita","cortesia"];
-// Quando o título tem mais de um serviço, vale só o principal (nunca soma).
-// Única exceção: "mão e pé" (esmaltação nas mãos e nos pés).
+// Quando o título tem mais de um serviço de MÃO, vale só o principal (nunca soma).
+// O "pé" soma, porque é outra parte do corpo: "mão e pé", "alongamento e pé", "blindagem e pé".
 const PRIORIDADE_SERVICO = ["alo_sem","alo_com","man_30","man_pos_sem","man_pos_com","rem_alo","bdg_sem","bdg_com","bli_sem","bli_com","emg_mao","emg_pe","cut_mao","cut_pe","dec_fra","dec_par","poc_cro","rem_esm"];
 
 // "Tainara pé 30 pg" → { nome:"Tainara", ids:["emg_pe"], sinal:30 }
 function lerTituloEvento(titulo) {
   const palavras = String(titulo || "").trim().split(/\s+/).filter(Boolean);
   const toks = palavras.map(p => semAcento(p).replace(/[^a-z0-9.,]/g, ""));
-  // "mão"/"pé" junto de banho, bli ou alo quer dizer que tem esmaltação em gel → versão COM
-  const temMaoPe = toks.some(t => ["mao","maos","pe","pes","pezinho"].includes(t));
-  const temCom = temMaoPe || toks.some(t => t === "com" || t === "c" || t === "esm" || t.startsWith("esmalt"));
+  // "mão" junto de banho, bli ou alo quer dizer que tem esmaltação em gel → versão COM.
+  // "pé" é outro serviço (esmaltação nos pés), então NÃO muda o serviço de mão: na dúvida, menor valor.
+  const temMao = toks.some(t => t === "mao" || t === "maos");
+  const temCom = temMao || toks.some(t => t === "com" || t === "c" || t === "esm" || t.startsWith("esmalt"));
   let gratis = false;
   const ids = [];
   const usados = new Set();
@@ -254,12 +255,15 @@ function lerTituloEvento(titulo) {
   if (ids.some(x => x.startsWith("man_"))) {
     for (const alo of ["alo_sem", "alo_com"]) { const k = ids.indexOf(alo); if (k >= 0) ids.splice(k, 1); }
   }
-  // Nunca soma: fica só o serviço principal (exceto "mão e pé")
+  // Nunca soma serviços de MÃO entre si: fica só o principal ("mão blindagem" = blindagem com esmaltação).
+  // O "pé" é a única soma, porque é outra parte do corpo: "alongamento e pé", "mão e pé", "blindagem e pé".
   if (ids.length > 1) {
     const ordem = (x) => { const k = PRIORIDADE_SERVICO.indexOf(x); return k < 0 ? 99 : k; };
-    const principal = [...ids].sort((a, b) => ordem(a) - ordem(b))[0];
-    const maoEPe = (principal === "emg_mao" || principal === "emg_pe") && ids.includes("emg_mao") && ids.includes("emg_pe");
-    ids.splice(0, ids.length, ...(maoEPe ? ["emg_mao", "emg_pe"] : [principal]));
+    const pes = ids.filter(x => x === "emg_pe" || x === "cut_pe");
+    const maos = ids.filter(x => x !== "emg_pe" && x !== "cut_pe");
+    const principalMao = maos.length ? [...maos].sort((a, b) => ordem(a) - ordem(b))[0] : null;
+    const principalPe = pes.length ? [...pes].sort((a, b) => ordem(a) - ordem(b))[0] : null;
+    ids.splice(0, ids.length, ...[principalMao, principalPe].filter(Boolean));
   }
   let nome = palavras.slice(0, fimNome).join(" ").replace(/[-–:,;/]+$/, "").trim();
   if (!nome) {
@@ -290,8 +294,18 @@ function eventoParaItem(ev, servicos) {
 }
 // Atendimentos já registrados para um evento (pelo vínculo ou pelo nome da cliente no mesmo dia)
 function registroDoEvento(ev, atendimentos) {
-  const nome = semAcento(ev.nome).trim();
-  const itens = atendimentos.filter(a => a.agendaEventoId === ev.id || (a.data === ev.data && a.cliente && semAcento(a.cliente).trim() === nome));
+  // 1º pelo vínculo direto com ESTE evento (registrado pelo botão do evento)
+  let itens = atendimentos.filter(a => a.agendaEventoId === ev.id);
+  if (!itens.length) {
+    // 2º pelo nome no mesmo dia, mas só atendimento SEM vínculo com outro evento
+    // e do mesmo serviço — assim "Jaque manutenção" registrado não esconde o evento "Jaque pé".
+    const nome = semAcento(ev.nome).trim();
+    const idsEv = (ev.servicos || []).map(sv => sv.id);
+    itens = nome ? atendimentos.filter(a =>
+      !a.agendaEventoId && a.data === ev.data && a.cliente && semAcento(a.cliente).trim() === nome
+      && (idsEv.length === 0 || idsEv.includes(a.servicoId))
+    ) : [];
+  }
   return itens.length ? { itens, total: itens.reduce((x, a) => x + a.valor, 0) } : null;
 }
 // Compromissos que não são clientes (ex.: "Dança", "Notas fiscais")
@@ -1662,7 +1676,7 @@ function AbaAjustes({ servicos, salvarServicos, atendimentos, salvarAtendimentos
 
         <section className="card" aria-label="Como escrever na agenda">
           <div className="card-h"><h3>Como escrever na agenda</h3></div>
-          <p style={{ padding:"0 16px 8px", fontSize:14, color:"var(--text-2)" }}>Nome da cliente e o serviço no título, como "Tainara pé 30 pg". Com mais de um serviço, vale o principal: o app nunca soma (só "mão e pé").</p>
+          <p style={{ padding:"0 16px 8px", fontSize:14, color:"var(--text-2)" }}>Nome da cliente e o serviço no título, como "Tainara pé 30 pg". Com mais de um serviço de mão, vale o principal: o app não soma. O "pé" é o único que soma, por ser outro serviço ("mão e pé", "alongamento e pé").</p>
           {exemplos.map(x => (
             <div className="row" key={x.palavra} style={{ minHeight:52 }}>
               <span className="badge b-pri" style={{ minWidth:76, justifyContent:"center" }}>{x.palavra}</span>
@@ -1675,7 +1689,7 @@ function AbaAjustes({ servicos, salvarServicos, atendimentos, salvarAtendimentos
           <div className="row" style={{ minHeight:52 }}><span className="badge b-neutral" style={{ minWidth:76, justifyContent:"center" }}>mão bli</span><div className="r-main"><b style={{ fontWeight:500, fontSize:14 }}>Um serviço só: Blindagem COM esmaltação (vale para banho e alo)</b></div></div>
           <div className="row" style={{ minHeight:52 }}><span className="badge b-ok" style={{ minWidth:76, justifyContent:"center" }}>grátis</span><div className="r-main"><b style={{ fontWeight:500, fontSize:14 }}>Aparece na agenda, mas não conta valor nenhum</b></div></div>
           <div className="row" style={{ minHeight:52 }}><span className="badge b-neutral" style={{ minWidth:76, justifyContent:"center" }}>manut alo</span><div className="r-main"><b style={{ fontWeight:500, fontSize:14 }}>Um serviço só: a manutenção. "manut após" = após 30 dias</b></div></div>
-          <div className="row" style={{ minHeight:52 }}><span className="badge b-neutral" style={{ minWidth:76, justifyContent:"center" }}>mão e pé</span><div className="r-main"><b style={{ fontWeight:500, fontSize:14 }}>Única soma: esmaltação nas mãos e nos pés</b></div></div>
+          <div className="row" style={{ minHeight:52 }}><span className="badge b-neutral" style={{ minWidth:76, justifyContent:"center" }}>mão e pé</span><div className="r-main"><b style={{ fontWeight:500, fontSize:14 }}>"Pé" soma: mão e pé, alongamento e pé, blindagem e pé</b></div></div>
         </section>
       </div>
     );
