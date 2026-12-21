@@ -1476,6 +1476,8 @@ function AbaRelatorios({ atendimentos, onRegistrar, onAjustes }) {
 const DDD_PADRAO = "51";
 const MSG_LEMBRETE_PADRAO = "Oi, {nome}! Tudo bem? Passando para lembrar do seu horário {dia} às {hora}. Posso confirmar?";
 const chaveCliente = (nome) => normFrase(nome);
+// Nomes juntados pela Val ("Jaqueline" conta junto com "Jaque"): juntar = { chaveDoOutroNome: chaveDaCliente }
+const chaveJunta = (nome, juntar) => { const k = chaveCliente(nome); return (juntar && juntar[k]) || k; };
 
 // Guarda só os dígitos, já com 55 + DDD: "51 99999-8888" → "5551999998888"
 function limparTelefone(bruto) {
@@ -1565,13 +1567,16 @@ function sugerirContatos(nomeCliente, contatos) {
 }
 
 // Junta atendimentos registrados + agenda (passado sem registro = estimado; futuro = próximos horários)
-function montarClientes({ atendimentos, itensHist, itensFuturos, ano }) {
+function montarClientes({ atendimentos, itensHist, itensFuturos, ano, juntar, nomes }) {
   const hj = today();
   const mapa = new Map();
+  const kDe = (nome) => chaveJunta(nome, juntar);
   const pega = (nome) => {
-    const k = chaveCliente(nome); if (!k) return null;
+    const k = kDe(nome); if (!k) return null;
+    const proprio = chaveCliente(nome) === k;   // false = nome juntado a outra cliente
     let c = mapa.get(k);
-    if (!c) { c = { k, nome: String(nome).trim(), dias: new Map(), gasto: 0, proximos: [], cliente: false, estimados: 0 }; mapa.set(k, c); }
+    if (!c) { c = { k, nome: proprio ? String(nome).trim() : ((nomes && nomes[k]) || String(nome).trim()), proprio, dias: new Map(), gasto: 0, proximos: [], cliente: false, estimados: 0 }; mapa.set(k, c); }
+    else if (proprio && !c.proprio) { c.nome = String(nome).trim(); c.proprio = true; }
     return c;
   };
   const dia = (c, data) => { let d = c.dias.get(data); if (!d) { d = { data, servicos: [], total: 0, estimado: false }; c.dias.set(data, d); } return d; };
@@ -1585,7 +1590,7 @@ function montarClientes({ atendimentos, itensHist, itensFuturos, ano }) {
   const semServico = [];
   for (const ev of itensHist) {
     if (ev.data >= hj || !ev.data.startsWith(ano)) continue;
-    const existente = mapa.get(chaveCliente(ev.nome));
+    const existente = mapa.get(kDe(ev.nome));
     if (existente && existente.dias.has(ev.data) && !existente.dias.get(ev.data).estimado) continue; // já registrado no app: vale o registro
     if (ev.semServico && !ev.gratis) { semServico.push(ev); continue; }
     const c = pega(ev.nome); if (!c) continue;
@@ -1597,14 +1602,14 @@ function montarClientes({ atendimentos, itensHist, itensFuturos, ano }) {
   }
   // Evento sem serviço no título só conta como visita de quem já é cliente (o resto pode ser compromisso pessoal)
   for (const ev of semServico) {
-    const c = mapa.get(chaveCliente(ev.nome));
+    const c = mapa.get(kDe(ev.nome));
     if (!c || !c.cliente || c.dias.has(ev.data)) continue;
     c.estimados++;
     const d = dia(c, ev.data); d.estimado = true; d.servicos.push("Serviço não informado");
   }
   for (const ev of itensFuturos) {
     if (ev.data < hj || registroDoEvento(ev, atendimentos)) continue;
-    let c = mapa.get(chaveCliente(ev.nome));
+    let c = mapa.get(kDe(ev.nome));
     if (!c) { if (ev.semServico && !ev.gratis) continue; c = pega(ev.nome); if (!c) continue; c.cliente = true; }
     c.proximos.push(ev);
   }
@@ -1635,12 +1640,13 @@ function CartaoLembretes({ eventos, extra, onSalvarExtra, onAbrirCliente }) {
   const { toast } = useUI();
   const dataDe = (n) => { const d = new Date(); d.setDate(d.getDate() + n); return isoLocal(d); };
   const tels = useMemo(() => Object.fromEntries((extra.lista || []).filter(c => c.tel).map(c => [c.k, c.tel])), [extra.lista]);
-  const doDia = (n) => eventos.filter(e => e.data === dataDe(n) && (!e.semServico || tels[chaveCliente(e.nome)])).sort((a, b) => a.hora.localeCompare(b.hora));
+  const kEv = (e) => chaveJunta(e.nome, extra.juntar);
+  const doDia = (n) => eventos.filter(e => e.data === dataDe(n) && (!e.semServico || tels[kEv(e)])).sort((a, b) => a.hora.localeCompare(b.hora));
   const amanha = doDia(1), depois = doDia(2);
   if (!amanha.length && !depois.length) return null;
   const lista = quando === 1 ? amanha : depois;
   const enviados = extra.lembretes || {};
-  const faltam = lista.filter(e => !enviados[e.id] && tels[chaveCliente(e.nome)]).length;
+  const faltam = lista.filter(e => !enviados[e.id] && tels[kEv(e)]).length;
 
   function marcar(ev) {
     const limite = dataDe(-10);
@@ -1657,9 +1663,9 @@ function CartaoLembretes({ eventos, extra, onSalvarExtra, onAbrirCliente }) {
         </div>
       </div>
       {lista.length === 0 && <p style={{ padding:"0 16px 14px", color:"var(--text-3)", fontSize:14 }}>Nenhuma cliente marcada nesse dia.</p>}
-      {lista.length > 0 && faltam === 0 && lista.every(e => tels[chaveCliente(e.nome)]) && <p style={{ padding:"0 16px 10px", color:"var(--success)", fontSize:14, fontWeight:600 }}>Todos os lembretes desse dia já foram enviados.</p>}
+      {lista.length > 0 && faltam === 0 && lista.every(e => tels[kEv(e)]) && <p style={{ padding:"0 16px 10px", color:"var(--success)", fontSize:14, fontWeight:600 }}>Todos os lembretes desse dia já foram enviados.</p>}
       {lista.map(ev => {
-        const tel = tels[chaveCliente(ev.nome)];
+        const tel = tels[kEv(ev)];
         const enviado = !!enviados[ev.id];
         return (
           <div className={"row" + (enviado ? " done" : "")} key={ev.id}>
@@ -1691,9 +1697,12 @@ function ImportarContatos({ clientes, extra, onSalvarExtra, onClose }) {
   const ref = useRef(null);
   const [contatos, setContatos] = useState(null);
   const [arquivos, setArquivos] = useState(0);
-  const [escolhas, setEscolhas] = useState({});
+  const [escolhas, setEscolhas] = useState({});   // { chaveDaCliente: { nome, tel } }
+  const [procurando, setProcurando] = useState(null);
+  const [q, setQ] = useState("");
   const [erro, setErro] = useState("");
   const telDe = useMemo(() => Object.fromEntries((extra.lista || []).filter(c => c.tel).map(c => [c.k, c.tel])), [extra.lista]);
+  const semTel = useMemo(() => clientes.filter(c => !telDe[c.k]), [clientes, telDe]);
 
   async function escolher(e) {
     const arqs = [...(e.target.files || [])];
@@ -1713,23 +1722,53 @@ function ImportarContatos({ clientes, extra, onSalvarExtra, onClose }) {
     setContatos(todos);
     // Pré-marca só quando existe um único contato claramente igual
     const pre = { ...escolhas };
-    clientes.filter(c => !telDe[c.k]).forEach(c => {
+    semTel.forEach(c => {
       if (pre[c.k] !== undefined) return;
-      const s = sugerirContatos(c.nome, todos);
-      if (s.length && s[0].p >= 70 && (s.length === 1 || s[1].p < s[0].p)) pre[c.k] = s[0].tel;
+      const sg = sugerirContatos(c.nome, todos);
+      if (sg.length && sg[0].p >= 70 && (sg.length === 1 || sg[1].p < sg[0].p)) pre[c.k] = { nome: sg[0].nome, tel: sg[0].tel };
     });
     setEscolhas(pre);
   }
-  const semTel = clientes.filter(c => !telDe[c.k]);
-  const linhas = contatos ? semTel.map(c => ({ c, sug: sugerirContatos(c.nome, contatos) })).filter(l => l.sug.length).sort((a, b) => b.c.visitas - a.c.visitas) : [];
-  const marcados = linhas.filter(l => escolhas[l.c.k]).length;
+  // Clientes com contato parecido primeiro; as outras ficam embaixo para a Val procurar o contato pelo nome que ela salvou
+  const linhas = useMemo(() => !contatos ? [] : semTel.map(c => ({ c, sug: sugerirContatos(c.nome, contatos) }))
+    .sort((a, b) => (b.sug.length ? 1 : 0) - (a.sug.length ? 1 : 0) || b.c.visitas - a.c.visitas), [contatos, semTel]);
+  const marcados = semTel.filter(c => escolhas[c.k]).length;
+  const cliProc = procurando ? semTel.find(c => c.k === procurando) : null;
+  const achados = useMemo(() => {
+    if (!contatos || !procurando) return [];
+    const qn = normFrase(q), qd = q.replace(/\D/g, "");
+    if (!qn && qd.length < 3) return [];
+    return contatos.filter(c => (qn && normFrase(c.nome).includes(qn)) || (qd.length >= 3 && c.tel.includes(qd))).slice(0, 40);
+  }, [contatos, procurando, q]);
 
   function salvar() {
     const porK = new Map((extra.lista || []).map(c => [c.k, c]));
-    linhas.forEach(({ c }) => { const tel = escolhas[c.k]; if (tel) porK.set(c.k, { ...(porK.get(c.k) || { k: c.k, nome: c.nome }), tel }); });
+    semTel.forEach(c => { const e = escolhas[c.k]; if (e) porK.set(c.k, { ...(porK.get(c.k) || { k: c.k, nome: c.nome }), tel: e.tel }); });
     onSalvarExtra({ ...extra, lista: [...porK.values()] });
     toast(`${marcados} telefone${marcados > 1 ? "s" : ""} salvo${marcados > 1 ? "s" : ""}`);
     onClose();
+  }
+
+  // ── Procurar qualquer contato para uma cliente (quando o nome salvo no celular é diferente do nome da agenda) ──
+  if (cliProc) {
+    return (
+      <Sheet onClose={() => setProcurando(null)} tall title={`Contato de ${cliProc.nome}`} sub="Procure pelo nome como está salvo no celular, ou por um pedaço do número."
+        footer={<button className="btn btn-ghost btn-block" onClick={() => setProcurando(null)}><Icon n="back" />Voltar para a lista</button>}>
+        <div className="field"><label htmlFor="imp-busca" className="sr">Procurar contato</label>
+          <input id="imp-busca" className="input" type="search" autoFocus autoComplete="off" placeholder="Nome no celular ou número" value={q} onChange={e => setQ(e.target.value)} /></div>
+        {!q.trim() && <p style={{ color:"var(--text-3)", fontSize:14 }}>Digite pelo menos uma parte do nome. O app procura em todos os {contatos.length} contatos lidos.</p>}
+        {q.trim() && achados.length === 0 && <p style={{ color:"var(--text-3)", fontSize:14 }}>Nenhum contato com “{q.trim()}”. Se preferir, digite o telefone direto na ficha da cliente.</p>}
+        {achados.length > 0 && (
+          <section className="card" aria-label="Contatos encontrados">
+            {achados.map(a => (
+              <button className="row" key={a.tel + a.nome} onClick={() => { setEscolhas({ ...escolhas, [cliProc.k]: { nome: a.nome, tel: a.tel } }); setProcurando(null); }}>
+                <div className="r-main"><b>{a.nome}</b><small>{mostrarTelefone(a.tel)}</small></div><Icon n="chev" className="i chev" />
+              </button>
+            ))}
+          </section>
+        )}
+      </Sheet>
+    );
   }
   return (
     <Sheet onClose={onClose} tall title="Importar contatos" sub={contatos ? `${contatos.length} contatos lidos de ${arquivos} arquivo${arquivos > 1 ? "s" : ""}. Confira quem é quem.` : "Traga os telefones do celular e das contas de e-mail."}
@@ -1747,19 +1786,29 @@ function ImportarContatos({ clientes, extra, onSalvarExtra, onClose }) {
         <button className="btn btn-primary btn-lg btn-block" onClick={() => ref.current && ref.current.click()}><Icon n="up" />Escolher arquivos de contatos</button>
         {erro && <p className="help err" role="alert"><Icon n="alert" className="i i-sm" />{erro}</p>}
       </>}
-      {contatos && linhas.length === 0 && <div className="empty"><div className="e-ic"><Icon n="users" /></div><h3>Nenhum contato parecido</h3><p>{semTel.length === 0 ? "Todas as clientes já têm telefone." : "Os nomes dos contatos não batem com os nomes da agenda. Dá para pôr o telefone direto na ficha da cliente."}</p></div>}
+      {contatos && semTel.length === 0 && <div className="empty"><div className="e-ic"><Icon n="users" /></div><h3>Tudo certo</h3><p>Todas as clientes já têm telefone.</p></div>}
+      {contatos && semTel.length > 0 && <div className="banner bn-info"><Icon n="search" /><span>O nome no celular é diferente do nome da agenda? Toque em <b>Procurar</b> e escolha o contato certo.</span></div>}
       {contatos && <button className="btn btn-soft btn-block" onClick={() => ref.current && ref.current.click()}><Icon n="plus" />Juntar outro arquivo de contatos</button>}
       {contatos && linhas.length > 0 && (
         <section className="card" aria-label="Clientes e contatos">
-          {linhas.map(({ c, sug }) => (
-            <div className="row" key={c.k} style={{ flexWrap:"wrap", rowGap:8 }}>
-              <div className="r-main"><b>{c.nome}</b><small>{c.visitas} visita{c.visitas === 1 ? "" : "s"}</small></div>
-              <select className="input" aria-label={`Contato de ${c.nome}`} style={{ flex:"1 1 100%", height:48, borderColor: escolhas[c.k] ? "var(--primary)" : undefined }} value={escolhas[c.k] || ""} onChange={e => setEscolhas({ ...escolhas, [c.k]: e.target.value })}>
-                <option value="">Nenhum destes</option>
-                {sug.map(s => <option key={s.tel + s.nome} value={s.tel}>{s.nome} · {mostrarTelefone(s.tel)}</option>)}
-              </select>
-            </div>
-          ))}
+          {linhas.map(({ c, sug }) => {
+            const e = escolhas[c.k];
+            const fora = e && !sug.some(x => x.tel === e.tel);   // escolhido pela busca, fora das sugestões
+            return (
+              <div className="row" key={c.k} style={{ flexWrap:"wrap", rowGap:8 }}>
+                <div className="r-main"><b>{c.nome}</b><small>{c.visitas} visita{c.visitas === 1 ? "" : "s"}{!sug.length && !e ? " · nenhum contato com nome parecido" : ""}</small></div>
+                <button className="btn btn-ghost btn-sm" onClick={() => { setQ(""); setProcurando(c.k); }} aria-label={`Procurar contato de ${c.nome}`}><Icon n="search" />Procurar</button>
+                {(sug.length > 0 || e) && (
+                  <select className="input" aria-label={`Contato de ${c.nome}`} style={{ flex:"1 1 100%", height:48, borderColor: e ? "var(--primary)" : undefined }} value={e ? e.tel : ""}
+                    onChange={ev => { const tel = ev.target.value; const esc = tel ? (sug.find(x => x.tel === tel) || e) : null; const prox = { ...escolhas }; if (esc) prox[c.k] = { nome: esc.nome, tel: esc.tel }; else delete prox[c.k]; setEscolhas(prox); }}>
+                    <option value="">{sug.length ? "Nenhum destes" : "Sem contato"}</option>
+                    {fora && <option value={e.tel}>{e.nome} · {mostrarTelefone(e.tel)}</option>}
+                    {sug.map(x => <option key={x.tel + x.nome} value={x.tel}>{x.nome} · {mostrarTelefone(x.tel)}</option>)}
+                  </select>
+                )}
+              </div>
+            );
+          })}
         </section>
       )}
     </Sheet>
@@ -1768,17 +1817,21 @@ function ImportarContatos({ clientes, extra, onSalvarExtra, onClose }) {
 
 function AbaClientes({ atendimentos, eventos, itensHist, histStatus, ano, setAno, extra, onSalvarExtra, onVoltar, clienteInicial, onRecarregarHist }) {
   const { toast } = useUI();
-  const [sel, setSel] = useState(clienteInicial ? chaveCliente(clienteInicial) : null);
+  const juntar = extra.juntar || {};
+  const [sel, setSel] = useState(clienteInicial ? chaveJunta(clienteInicial, juntar) : null);
+  const [juntando, setJuntando] = useState(false);
+  const [buscaJ, setBuscaJ] = useState("");
   const [busca, setBusca] = useState("");
   const [ordem, setOrdem] = useState("visitas");
   const [importando, setImportando] = useState(false);
   const [telEdit, setTelEdit] = useState(null);
   const anoAtual = today().slice(0, 4);
   const anos = [String(Number(anoAtual) - 1), anoAtual];
-  useEffect(() => { window.scrollTo(0, 0); setTelEdit(null); }, [sel]);
+  useEffect(() => { window.scrollTo(0, 0); setTelEdit(null); setJuntando(false); }, [sel]);
 
-  const clientes = useMemo(() => montarClientes({ atendimentos, itensHist, itensFuturos: eventos, ano }), [atendimentos, itensHist, eventos, ano]);
   const extraDe = useMemo(() => Object.fromEntries((extra.lista || []).map(c => [c.k, c])), [extra.lista]);
+  const nomesSalvos = useMemo(() => Object.fromEntries((extra.lista || []).map(c => [c.k, c.nome])), [extra.lista]);
+  const clientes = useMemo(() => montarClientes({ atendimentos, itensHist, itensFuturos: eventos, ano, juntar, nomes: nomesSalvos }), [atendimentos, itensHist, eventos, ano, juntar, nomesSalvos]);
   const porVisitas = useMemo(() => [...clientes].sort((a, b) => b.visitas - a.visitas || b.gasto - a.gasto || a.nome.localeCompare(b.nome)), [clientes]);
   const posicao = useMemo(() => Object.fromEntries(porVisitas.map((c, i) => [c.k, i + 1])), [porVisitas]);
   const totalVisitas = clientes.reduce((x, c) => x + c.visitas, 0);
@@ -1790,10 +1843,33 @@ function AbaClientes({ atendimentos, eventos, itensHist, histStatus, ano, setAno
     onSalvarExtra({ ...extra, lista: [...porK.values()] });
   }
 
+  // Juntar: o outro nome passa a contar como esta cliente (dá para separar depois; nada é apagado)
+  function juntarNome(c, outro) {
+    const j = { ...juntar };
+    Object.keys(j).forEach(k => { if (j[k] === outro.k) j[k] = c.k; });
+    j[outro.k] = c.k; delete j[c.k];
+    const porK = new Map((extra.lista || []).map(x => [x.k, x]));
+    const p = porK.get(c.k) || { k: c.k, nome: c.nome };
+    const o = porK.get(outro.k) || { k: outro.k, nome: outro.nome };
+    porK.set(outro.k, o);
+    porK.set(c.k, { ...p, tel: p.tel || o.tel || "", obs: [p.obs, o.obs].filter(Boolean).join("\n") });
+    onSalvarExtra({ ...extra, juntar: j, lista: [...porK.values()] });
+    setJuntando(false); setBuscaJ("");
+    toast(`${outro.nome} agora conta junto com ${c.nome}`);
+  }
+  function separarNome(k) {
+    const j = { ...juntar }; delete j[k];
+    onSalvarExtra({ ...extra, juntar: j });
+    toast("Nomes separados");
+  }
+
   // ── Ficha da cliente ──
   if (sel) {
     const c = clientes.find(x => x.k === sel) || { k: sel, nome: clienteInicial || (extraDe[sel] && extraDe[sel].nome) || sel, visitas: 0, gasto: 0, ultima: "", dias: [], proximos: [], top: [], estimados: 0 };
     const ex = extraDe[c.k] || {};
+    const apelidos = Object.keys(juntar).filter(k => juntar[k] === c.k).map(k => ({ k, nome: nomesSalvos[k] || k }));
+    const qj = normFrase(buscaJ);
+    const outras = porVisitas.filter(x => x.k !== c.k && (!qj || x.k.includes(qj)));
     const salvarTel = () => {
       if (telEdit === null) return;
       const tel = limparTelefone(telEdit);
@@ -1862,6 +1938,30 @@ function AbaClientes({ atendimentos, eventos, itensHist, histStatus, ano, setAno
             </div>
           ))}
         </section>
+
+        <section className="card" aria-label="Nomes na agenda">
+          <div className="card-h"><h3>Nomes na agenda</h3></div>
+          <p style={{ padding:"0 16px 10px", color:"var(--text-2)", fontSize:14 }}>{apelidos.length ? "Estes nomes contam como a mesma cliente:" : "Essa cliente aparece na agenda com outro nome também? Junte os dois para o histórico ficar completo."}</p>
+          {apelidos.length > 0 && <div className="row" style={{ minHeight:48 }}><div className="r-main"><b style={{ fontWeight:500 }}>{c.nome}</b></div><span className="badge b-pri">principal</span></div>}
+          {apelidos.map(a => <div className="row" key={a.k} style={{ minHeight:48 }}><div className="r-main"><b style={{ fontWeight:500 }}>{a.nome}</b></div><button className="btn btn-ghost btn-sm" onClick={() => separarNome(a.k)} aria-label={`Separar ${a.nome}`}>Separar</button></div>)}
+          <div className="card-b" style={{ paddingTop:8 }}><button className="btn btn-soft btn-block" onClick={() => { setBuscaJ(""); setJuntando(true); }}><Icon n="link" />Juntar com outro nome</button></div>
+        </section>
+        {juntando && (
+          <Sheet onClose={() => setJuntando(false)} tall title={`Juntar com ${c.nome}`} sub="Escolha o outro nome que é a mesma pessoa. As visitas e os valores passam a contar juntos. Dá para separar depois.">
+            <div className="field"><label htmlFor="cli-juntar" className="sr">Buscar nome</label>
+              <input id="cli-juntar" className="input" type="search" autoComplete="off" placeholder="Buscar nome na agenda" value={buscaJ} onChange={e => setBuscaJ(e.target.value)} /></div>
+            {outras.length === 0 && <p style={{ color:"var(--text-3)", fontSize:14 }}>Nenhum outro nome encontrado em {ano}.</p>}
+            {outras.length > 0 && (
+              <section className="card" aria-label="Outros nomes">
+                {outras.slice(0, 60).map(o => (
+                  <button className="row" key={o.k} onClick={() => juntarNome(c, o)}>
+                    <div className="r-main"><b>{o.nome}</b><small>{o.visitas} visita{o.visitas === 1 ? "" : "s"}{o.ultima ? ` · última em ${diaCurto(o.ultima)}` : ""}</small></div><Icon n="chev" className="i chev" />
+                  </button>
+                ))}
+              </section>
+            )}
+          </Sheet>
+        )}
 
         <div className="field">
           <label htmlFor="cli-obs">Anotações</label>
@@ -1966,6 +2066,7 @@ function AbaAjustes({ clientesExtra, onSalvarClientesExtra, servicos, salvarServ
       exportadoEm: new Date().toISOString(), conta: usuario ? usuario.email : null,
       totalAtendimentos: atendimentos.length, atendimentos, servicos,
       clientes: (clientesExtra && clientesExtra.lista) || [],
+      clientesJuntar: (clientesExtra && clientesExtra.juntar) || {},
     };
     const nome = `studio-val-pinheiro-backup-${today()}.json`;
     const blob = new Blob([JSON.stringify(dados, null, 2)], { type: "application/json" });
@@ -2000,7 +2101,11 @@ function AbaAjustes({ clientesExtra, onSalvarClientesExtra, servicos, salvarServ
         if (!Array.isArray(dados) && Array.isArray(dados.clientes) && clientesExtra && onSalvarClientesExtra) {
           const tem = new Set((clientesExtra.lista || []).map(c => c.k));
           const faltam = dados.clientes.filter(c => c && typeof c.k === "string" && !tem.has(c.k));
-          if (faltam.length) onSalvarClientesExtra({ ...clientesExtra, lista: [...(clientesExtra.lista || []), ...faltam] });
+          // Nomes juntados do backup: só os que ainda não existem aqui
+          const jAtual = clientesExtra.juntar || {};
+          const jBackup = dados.clientesJuntar && typeof dados.clientesJuntar === "object" ? dados.clientesJuntar : {};
+          const jNovos = Object.fromEntries(Object.entries(jBackup).filter(([k, v]) => typeof v === "string" && !(k in jAtual)));
+          if (faltam.length || Object.keys(jNovos).length) onSalvarClientesExtra({ ...clientesExtra, lista: [...(clientesExtra.lista || []), ...faltam], juntar: { ...jNovos, ...jAtual } });
         }
         const validos = lista.filter(a => a && a.id != null && typeof a.data === "string" && typeof a.valor === "number");
         const existentes = new Set(atendimentos.map(a => String(a.id)));
@@ -2383,6 +2488,7 @@ export default function App() {
           atendimentos: listaAtend,
           servicos: listaServ || [],
           clientes: (clientesRef.current && clientesRef.current.lista) || [],
+          clientesJuntar: (clientesRef.current && clientesRef.current.juntar) || {},
         });
       }
       backupDiaRef.current = hoje;
@@ -2479,7 +2585,7 @@ export default function App() {
         const docCli = await dbRef.current.collection("usuarios").doc(uid).collection("dados").doc("clientes").get();
         if (docCli.exists) {
           const c = docCli.data() || {};
-          const nuvem = { lista: Array.isArray(c.lista) ? c.lista : [], lembretes: c.lembretes && typeof c.lembretes === "object" ? c.lembretes : {}, msg: typeof c.msg === "string" ? c.msg : "" };
+          const nuvem = { lista: Array.isArray(c.lista) ? c.lista : [], lembretes: c.lembretes && typeof c.lembretes === "object" ? c.lembretes : {}, msg: typeof c.msg === "string" ? c.msg : "", juntar: c.juntar && typeof c.juntar === "object" ? c.juntar : {} };
           setClientesExtraLS(nuvem); clientesRef.current = nuvem;
         } else if ((clientesRef.current.lista || []).length) {
           // Telefones salvos só neste celular: sobe para a nuvem
@@ -2554,7 +2660,7 @@ export default function App() {
   }
 
   function salvarClientesExtra(novo) {
-    const limpo = { lista: novo.lista || [], lembretes: novo.lembretes || {}, msg: novo.msg || "" };
+    const limpo = { lista: novo.lista || [], lembretes: novo.lembretes || {}, msg: novo.msg || "", juntar: novo.juntar || {} };
     clientesRef.current = limpo;
     setClientesExtraLS(limpo);
     const u = usuarioRef.current;

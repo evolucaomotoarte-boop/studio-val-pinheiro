@@ -78,6 +78,23 @@ test("clientes: junta registros e agenda sem contar duas vezes", () => {
   const bia = cs.find(c => c.nome === "Bia"); assert.equal(bia.visitas, 1); assert.equal(bia.gasto, 0);
 });
 
+test("nomes juntados contam como a mesma cliente (e dá para separar)", () => {
+  const ano = m.today().slice(0, 4);
+  const d1 = dia(-3), d2 = dia(-10);
+  if (!d1.startsWith(ano) || !d2.startsWith(ano)) return;
+  const ev = (nome, data, i) => ({ id: "j" + i, nome, data, hora: "10:00", servicos: [{ id: "x", nome: "Manutenção", valor: 130 }], valor: 130, semServico: false, gratis: false, titulo: nome });
+  const hist = [ev("Jaque", d1, 1), ev("Jaqueline Souza", d2, 2)];
+  const separado = m.montarClientes({ atendimentos: [], itensHist: hist, itensFuturos: [], ano });
+  assert.equal(separado.length, 2);
+  const junto = m.montarClientes({ atendimentos: [], itensHist: hist, itensFuturos: [], ano, juntar: { "jaqueline souza": "jaque" }, nomes: { jaque: "Jaque" } });
+  assert.equal(junto.length, 1);
+  assert.equal(junto[0].nome, "Jaque"); assert.equal(junto[0].k, "jaque");
+  assert.equal(junto[0].visitas, 2); assert.equal(junto[0].gasto, 260);
+  // só o nome juntado apareceu no ano: ainda assim mostra o nome principal
+  const so = m.montarClientes({ atendimentos: [], itensHist: [hist[1]], itensFuturos: [], ano, juntar: { "jaqueline souza": "jaque" }, nomes: { jaque: "Jaque" } });
+  assert.equal(so[0].nome, "Jaque");
+});
+
 test("texto do lembrete", () => {
   const e = { nome: "Ana Paula", data: dia(1), hora: "14:00" };
   assert.equal(m.textoLembrete("Oi, {nome}! {dia} às {hora}.", e, 1), "Oi, Ana! amanhã às 14:00.");

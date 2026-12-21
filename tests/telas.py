@@ -1,5 +1,5 @@
 # Teste de tela do app da Val com Firebase e agenda de mentira. Uso: python3 tests/telas.py http://localhost:5210 /tmp/telas-val
-import sys, json, os, random, datetime
+import re, sys, json, os, random, datetime
 from playwright.sync_api import sync_playwright, expect
 
 URL, OUT = sys.argv[1], sys.argv[2]
@@ -19,7 +19,7 @@ ATUAIS = [
 ]
 # Histórico do ano: clientes fictícias com frequências diferentes
 random.seed(7)
-NOMES = ["Jaque", "Ana", "Bia", "Carla", "Duda", "Tainara", "Isa", "Lu", "Rafa", "Mel", "Nati", "Dani", "Paula", "Sofia", "Lia", "Cris", "Fê", "Gabi", "Helo", "Ivone", "Júlia", "Kelly", "Lara", "Mari", "Nina"]
+NOMES = ["Jaque", "Ana", "Bia", "Carla", "Duda", "Tainara", "Isa", "Lu", "Rafa", "Mel", "Nati", "Dani", "Paula", "Sofia", "Lia", "Cris", "Fê", "Gabi", "Helo", "Ivone", "Júlia", "Kelly", "Lara", "Mari", "Nina", "Gi", "Jaqueline"]
 SERVS = ["manutenção", "alongamento", "mão e pé", "pé", "banho", "blindagem", "alongamento e pé", "mão", "banho com", "manutenção e pé"]
 HIST = []
 ini_ano = datetime.date(hoje.year, 1, 1)
@@ -43,7 +43,7 @@ BANCO = {
 }
 VCF = "\r\n".join(sum([["BEGIN:VCARD", "VERSION:3.0", f"FN:{n}", f"TEL;type=CELL:{t}", "END:VCARD"] for n, t in [
     ("Bia Manicure Cliente", "+55 51 98888-1001"), ("Duda Oliveira", "(51) 98888-1002"), ("Jaque Souza", "51988881003"), ("Jaqueline Prima", "51988881004"),
-    ("Isa Unhas", "51988881005"), ("Lu Vizinha", "51988881006"), ("Luciana Trabalho", "51988881007"), ("Pedro Encanador", "51988881008")]], []))
+    ("Isa Unhas", "51988881005"), ("Lu Vizinha", "51988881006"), ("Luciana Trabalho", "51988881007"), ("Pedro Encanador", "51988881008"), ("GKSD cliente unha", "51988881009")]], []))
 open(f"{OUT}/contatos.vcf", "w").write(VCF)
 pedidos = []
 def agenda(route):
@@ -109,7 +109,7 @@ with sync_playwright() as p:
     foto(page, "3-clientes")
     page.get_by_role("tab", name="Mais gastaram").click()
     page.get_by_label("Buscar cliente").fill("jaq")
-    expect(page.get_by_label("Lista de clientes").locator(".row")).to_have_count(1)
+    expect(page.get_by_label("Lista de clientes").locator(".row")).to_have_count(2)   # Jaque e Jaqueline (ainda separadas)
     page.get_by_label("Buscar cliente").fill("")
     page.get_by_role("tab", name="Mais vieram").click()
 
@@ -117,21 +117,43 @@ with sync_playwright() as p:
     page.get_by_role("button", name="Telefones das clientes").click()
     foto(page, "4-importar-instrucoes")
     page.get_by_label("Arquivos de contatos").set_input_files(f"{OUT}/contatos.vcf")
-    expect(page.get_by_text("8 contatos lidos de 1 arquivo")).to_be_visible()
-    assert page.get_by_label("Contato de Bia").input_value() == "5551988881001"      # único parecido: já vem marcado
-    assert page.get_by_label("Contato de Duda").input_value() == "5551988881002"
-    assert page.get_by_label("Contato de Jaque").input_value() == "5551988881003"    # "Jaque Souza" ganha de "Jaqueline"
-    assert page.get_by_label("Contato de Lu", exact=True).input_value() == "5551988881006"
-    assert page.get_by_label("Contato de Ana").count() == 0                           # já tinha telefone
+    expect(page.get_by_text("9 contatos lidos de 1 arquivo")).to_be_visible()
+    assert page.get_by_role("combobox", name="Contato de Bia", exact=True).input_value() == "5551988881001"      # único parecido: já vem marcado
+    assert page.get_by_role("combobox", name="Contato de Duda", exact=True).input_value() == "5551988881002"
+    assert page.get_by_role("combobox", name="Contato de Jaque", exact=True).input_value() == "5551988881003"    # "Jaque Souza" ganha de "Jaqueline"
+    assert page.get_by_role("combobox", name="Contato de Lu", exact=True).input_value() == "5551988881006"
+    assert page.get_by_role("combobox", name="Contato de Ana", exact=True).count() == 0                           # já tinha telefone
     foto(page, "5-importar-conferir")
-    page.get_by_role("button", name="Salvar 5 telefones").click()
-    expect(page.get_by_role("status")).to_contain_text("5 telefones salvos")
+    # "Jaqueline" (outro nome da Jaque na agenda) veio marcada com a prima: a Val desmarca
+    assert page.get_by_role("combobox", name="Contato de Jaqueline", exact=True).input_value() == "5551988881004"
+    page.get_by_role("combobox", name="Contato de Jaqueline", exact=True).select_option("")
+    # "Gi" na agenda está salva no celular como "GKSD cliente unha": nenhum parecido, então procura
+    assert page.get_by_role("combobox", name="Contato de Gi", exact=True).count() == 0
+    page.get_by_role("button", name="Procurar contato de Gi", exact=True).click()
+    expect(page.get_by_role("heading", name="Contato de Gi")).to_be_visible()
+    page.get_by_label("Procurar contato").fill("unha")
+    expect(page.get_by_label("Contatos encontrados").locator(".row")).to_have_count(2)   # "Isa Unhas" e "GKSD cliente unha"
+    page.get_by_label("Procurar contato").fill("1009")                                       # também acha por um pedaço do número
+    expect(page.get_by_label("Contatos encontrados").locator(".row")).to_have_count(1)
+    page.get_by_label("Procurar contato").fill("gksd")
+    foto(page, "9-procurar-contato")
+    page.get_by_label("Contatos encontrados").locator(".row").click()
+    assert page.get_by_role("combobox", name="Contato de Gi", exact=True).input_value() == "5551988881009"
+    assert page.get_by_role("combobox", name="Contato de Bia", exact=True).input_value() == "5551988881001"            # as outras escolhas continuam
+    page.get_by_role("button", name="Salvar 6 telefones").click()
+    expect(page.get_by_role("status")).to_contain_text("6 telefones salvos")
     banco = page.evaluate("window.__db")
-    assert len(banco["clientes"]["lista"]) == 8 and banco["clientes"]["lembretes"].get("a1"), banco["clientes"]
+    assert len(banco["clientes"]["lista"]) == 9 and banco["clientes"]["lembretes"].get("a1"), banco["clientes"]
+    assert [c for c in banco["clientes"]["lista"] if c["k"] == "gi"][0]["tel"] == "5551988881009"
+    assert not [c for c in banco["clientes"]["lista"] if c["k"] == "jaqueline"]
 
     # ── Ficha ──
-    page.get_by_label("Lista de clientes").locator(".row", has_text="Jaque").click()
-    expect(page.get_by_role("heading", name="Jaque")).to_be_visible()
+    linha_jaque = page.get_by_label("Lista de clientes").locator(".row", has=page.locator("b", has_text=re.compile("^Jaque$")))
+    linha_jaqueline = page.get_by_label("Lista de clientes").locator(".row", has=page.locator("b", has_text=re.compile("^Jaqueline$")))
+    num = lambda loc: int(re.search(r"(\d+) visita", loc.inner_text()).group(1))
+    v_jaque, v_jaqueline = num(linha_jaque), num(linha_jaqueline)
+    linha_jaque.click()
+    expect(page.get_by_role("heading", name="Jaque", exact=True)).to_be_visible()
     ficha = page.locator("main").inner_text()
     assert "(51) 98888-1003" in ficha and "Próximos horários" in ficha and "pela agenda" in ficha, ficha[:600]
     page.wait_for_timeout(4300)  # espera o aviso sumir para a foto
@@ -139,9 +161,33 @@ with sync_playwright() as p:
     page.evaluate("window.scrollTo(0, 600)")
     foto(page, "7-ficha-historico")
     page.get_by_label("Anotações").fill("Prefere de manhã")
-    page.get_by_role("heading", name="Jaque").click()
+    page.get_by_role("heading", name="Jaque", exact=True).click()
     expect(page.get_by_role("status")).to_contain_text("Anotação salva")
+    # ── Juntar nomes: "Jaqueline" na agenda é a mesma Jaque ──
+    page.wait_for_timeout(4300)  # espera o aviso sumir para a foto
+    page.get_by_role("button", name="Juntar com outro nome").click()
+    page.get_by_label("Buscar nome").fill("jaquel")
+    expect(page.get_by_label("Outros nomes").locator(".row")).to_have_count(1)
+    foto(page, "10-juntar-nomes")
+    page.get_by_label("Outros nomes").locator(".row").click()
+    expect(page.get_by_role("status")).to_contain_text("Jaqueline agora conta junto com Jaque")
+    kpi = page.locator(".kpi", has_text="Visitas em").locator("b").inner_text()
+    assert v_jaque < int(kpi) <= v_jaque + v_jaqueline, (kpi, v_jaque, v_jaqueline)
+    banco = page.evaluate("window.__db")
+    assert banco["clientes"]["juntar"] == {"jaqueline": "jaque"}, banco["clientes"].get("juntar")
+    assert [c for c in banco["clientes"]["lista"] if c["k"] == "jaque"][0]["tel"] == "5551988881003"
+    page.wait_for_timeout(4300)
+    page.get_by_label("Nomes na agenda").scroll_into_view_if_needed()
+    foto(page, "11-ficha-nomes")
+    page.get_by_role("button", name="Separar Jaqueline").click()
+    assert page.evaluate("window.__db")["clientes"]["juntar"] == {}
+    assert int(page.locator(".kpi", has_text="Visitas em").locator("b").inner_text()) == v_jaque
+    page.get_by_role("button", name="Juntar com outro nome").click()
+    page.get_by_label("Buscar nome").fill("jaquel")
+    page.get_by_label("Outros nomes").locator(".row").click()
     page.get_by_role("button", name="Voltar").click()
+    expect(linha_jaqueline).to_have_count(0)     # some da lista: agora é a Jaque
+    expect(linha_jaque).to_contain_text(f"{kpi} visita")
     # telefone digitado à mão numa cliente sem contato
     page.get_by_label("Lista de clientes").locator(".row", has_text="Rafa").click()
     page.get_by_label("Telefone (WhatsApp)").fill("99777-6655")
