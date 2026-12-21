@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useRef, useMemo, createContext, useContext } from "react";
+import { useState, useEffect, useCallback, useRef, useMemo, createContext, useContext, Fragment } from "react";
 import "./styles.css";
 
 const FIREBASE_CONFIG = {
@@ -170,6 +170,10 @@ const ICONS = {
   target:'<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1"/>',
   link:'<path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/>',
   star:'<path d="M12 3l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1-4.4-4.3 6.1-.9z"/>',
+  users:'<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0M16 4.8a3.5 3.5 0 0 1 0 6.4M18 14.2a6.5 6.5 0 0 1 3.5 5.8"/>',
+  phone:'<path d="M5 3.5h4l1.5 5-2.2 1.6a12 12 0 0 0 5.6 5.6l1.6-2.2 5 1.5v4a1.5 1.5 0 0 1-1.6 1.5A17.5 17.5 0 0 1 3.5 5.1 1.5 1.5 0 0 1 5 3.5z"/>',
+  chat:'<path d="M4 5.5A1.5 1.5 0 0 1 5.5 4h13A1.5 1.5 0 0 1 20 5.5v9a1.5 1.5 0 0 1-1.5 1.5H10l-5 4v-4.2A1.5 1.5 0 0 1 4 14.5z"/>',
+  gift:'<rect x="3.5" y="8.5" width="17" height="4"/><path d="M5 12.5V20h14v-7.5M12 8.5V20M12 8.5C10.5 8.5 7.5 8 7.5 5.8S10.8 3.6 12 8.5zM12 8.5c1.5 0 4.5-.5 4.5-2.7S13.2 3.6 12 8.5z"/>',
 };
 function Icon({ n, className = "i", style }) {
   return <svg className={className} style={style} viewBox="0 0 24 24" aria-hidden="true" dangerouslySetInnerHTML={{ __html: ICONS[n] || "" }} />;
@@ -277,6 +281,23 @@ function lerTituloEvento(titulo) {
   return { nome, ids, sinal, gratis };
 }
 
+const minParaHora = (m) => `${String(Math.floor(m / 60) % 24).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
+function duracaoTexto(min) { const h = Math.floor(min / 60), m = min % 60; return h ? (m ? `${h}h${String(m).padStart(2, "0")}` : `${h}h`) : `${m} min`; }
+// Conflitos (dois horários que se sobrepõem) e horários livres entre as clientes de um dia
+function analisarDia(evDia) {
+  const ord = [...evDia].sort((a, b) => a.iniMin - b.iniMin);
+  const conflitos = [], livres = [];
+  let fimMax = null, dono = null;
+  for (const ev of ord) {
+    if (fimMax != null) {
+      if (ev.iniMin < fimMax) conflitos.push([dono, ev]);
+      else if (ev.iniMin - fimMax >= 30) livres.push({ de: fimMax, ate: ev.iniMin, antesDe: ev.id });
+    }
+    if (fimMax == null || ev.fimMin > fimMax) { fimMax = ev.fimMin; dono = ev; }
+  }
+  return { conflitos, livres };
+}
+
 // Evento do Google → item da agenda do app
 function eventoParaItem(ev, servicos) {
   const ini = ev.start || {};
@@ -284,8 +305,14 @@ function eventoParaItem(ev, servicos) {
   const d = new Date(ini.dateTime);
   const p = lerTituloEvento(ev.summary || "");
   const svs = p.ids.map(id => servicos.find(s => s.id === id)).filter(Boolean);
+  // Minutos desde a meia-noite. Sem hora de fim (ou passando da meia-noite), assume 1 hora.
+  const iniMin = d.getHours() * 60 + d.getMinutes();
+  const f = ev.end && ev.end.dateTime ? new Date(ev.end.dateTime) : null;
+  const dur = f && isoLocal(f) === isoLocal(d) && f > d ? Math.round((f - d) / 60000) : 60;
+  const fimMin = Math.min(iniMin + dur, 24 * 60);
   return {
     id: ev.id, titulo: ev.summary || "(sem título)",
+    iniMin, fimMin, fim: minParaHora(fimMin),
     data: isoLocal(d), hora: `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`,
     nome: p.nome, servicos: svs, sinal: p.gratis ? 0 : p.sinal, gratis: p.gratis,
     valor: p.gratis ? 0 : svs.reduce((x, sv) => x + (Number(sv.preco) || 0), 0),
@@ -349,11 +376,11 @@ async function buscarEventosGoogle(token, agendaId) {
 // Conexão permanente: a função do Netlify lê o "endereço secreto no formato iCal" (não expira)
 const ICS_PREFIXO = "https://calendar.google.com/calendar/ical/";
 const icsValido = (u) => { const t = String(u || "").trim(); return t.startsWith(ICS_PREFIXO) && /\.ics(\?.*)?$/.test(t); };
-async function buscarEventosPermanente(icsUrl) {
+async function buscarEventosPermanente(icsUrl, periodo) {
   const u = window.firebase && window.firebase.auth && window.firebase.auth().currentUser;
   if (!u) { const e = new Error("login"); e.codigo = "login"; throw e; }
   const idToken = await u.getIdToken();
-  const [ini, fim] = janelaAgenda();
+  const [ini, fim] = periodo || janelaAgenda();
   const r = await fetch("/api/agenda", {
     method: "POST",
     headers: { "Content-Type": "application/json", Authorization: `Bearer ${idToken}` },
@@ -753,7 +780,7 @@ function LinhaEvento({ ev, reg, podeRegistrar, onRegistrar, onAbrir, onIgnorar }
   const pendente = !reg;
   return (
     <div className={"row" + (reg ? " done" : ev.sinal > 0 ? " sinal" : "")} onClick={reg && onAbrir ? () => onAbrir(reg.itens[0]) : undefined} style={reg && onAbrir ? { cursor:"pointer" } : undefined}>
-      <span className="time">{ev.hora}</span>
+      <span className="time">{ev.hora}<i>{ev.fim}</i></span>
       <div className="r-main">
         <b>{ev.nome}</b>
         <small>
@@ -816,7 +843,7 @@ function SyncTag({ status, usuario }) {
 // ══════════════════════════════════════════════════════════════════════════════
 // ABA INÍCIO
 // ══════════════════════════════════════════════════════════════════════════════
-function AbaInicio({ atendimentos, usuario, syncStatus, onRegistrar, onEditar, onTentarSync, onAjustes, eventos, gcal, onConectar, onAtualizarAgenda, onRegistrarEvento, onVerAgenda, onIgnorarEvento }) {
+function AbaInicio({ atendimentos, usuario, syncStatus, onRegistrar, onEditar, onTentarSync, onAjustes, eventos, gcal, onConectar, onAtualizarAgenda, onRegistrarEvento, onVerAgenda, onIgnorarEvento, clientesExtra, onSalvarClientesExtra, onClientes, onAbrirCliente, onVerDia }) {
   const [aberto, setAberto] = useState(null);
   const hj = today();
   const atendHoje = atendimentos.filter(a => a.data === hj);
@@ -828,6 +855,13 @@ function AbaInicio({ atendimentos, usuario, syncStatus, onRegistrar, onEditar, o
   const eventosHoje = eventos.filter(e => e.data === hj).sort((a, b) => a.hora.localeCompare(b.hora));
   const pendHoje = eventosHoje.filter(e => !registroDoEvento(e, atendimentos));
   const previstoHoje = totalHoje + pendHoje.reduce((x, e) => x + (e.semServico ? e.sinal : e.valor), 0);
+  // Horários batendo nos próximos 14 dias
+  const conflitosProximos = useMemo(() => {
+    const limite = new Date(); limite.setDate(limite.getDate() + 14);
+    const ate = isoLocal(limite), porDia = {};
+    eventos.forEach(e => { if (e.data >= hj && e.data <= ate) (porDia[e.data] = porDia[e.data] || []).push(e); });
+    return Object.keys(porDia).sort().flatMap(d => analisarDia(porDia[d]).conflitos.map(par => ({ data: d, par })));
+  }, [eventos, hj]);
 
   const diasAnteriores = [1, 2, 3].map(i => {
     const d = new Date(); d.setDate(d.getDate() - i);
@@ -871,6 +905,22 @@ function AbaInicio({ atendimentos, usuario, syncStatus, onRegistrar, onEditar, o
       </section>
 
       <button className="btn btn-primary btn-lg btn-block" onClick={onRegistrar}><Icon n="plus" />Registrar atendimento</button>
+
+      {conflitosProximos.slice(0, 3).map(({ data, par }) => (
+        <div className="banner bn-err" style={{ alignItems:"center" }} key={data + par[0].id + par[1].id} role="alert">
+          <Icon n="alert" /><span style={{ flex:1 }}><b>Dois horários batendo {data === hj ? "hoje" : `em ${diaCurto(data)}`}:</b> {par[0].nome} ({par[0].hora}–{par[0].fim}) e {par[1].nome} ({par[1].hora}).</span>
+          <button className="btn btn-sm" style={{ color:"var(--danger)" }} onClick={() => onVerDia(data)}>Ver dia</button>
+        </div>
+      ))}
+
+      <section className="card" aria-label="Clientes">
+        <button className="setting" onClick={onClientes}>
+          <div className="ic-box ic-pri"><Icon n="users" /></div>
+          <div className="s-main"><b>Clientes</b><small>Histórico, telefones e quem mais veio no ano</small></div><Icon n="chev" className="i chev" />
+        </button>
+      </section>
+
+      {agendaLigada && gcal.status === "ok" && <CartaoLembretes eventos={eventos} extra={clientesExtra} onSalvarExtra={onSalvarClientesExtra} onAbrirCliente={onAbrirCliente} />}
 
       {agendaLigada && (
         <section className="card" aria-label="Próximas da agenda">
@@ -926,10 +976,10 @@ function AbaInicio({ atendimentos, usuario, syncStatus, onRegistrar, onEditar, o
 // ══════════════════════════════════════════════════════════════════════════════
 // ABA AGENDA (calendário) — lançar em dia passado + editar data
 // ══════════════════════════════════════════════════════════════════════════════
-function AbaAgenda({ atendimentos, eventos, gcal, onConectar, onAtualizar, onEditar, onLancar, onRegistrarEvento, onAjustes, onIgnorarEvento }) {
+function AbaAgenda({ atendimentos, eventos, gcal, onConectar, onAtualizar, onEditar, onLancar, onRegistrarEvento, onAjustes, onIgnorarEvento, diaInicial }) {
   const [modo, setModo] = useState("dia");
   const hj = today();
-  const [diaSel, setDiaSel] = useState(hj);
+  const [diaSel, setDiaSel] = useState(diaInicial || hj);
   const seg = (
     <div className="seg" role="tablist" aria-label="Visualização">
       <button role="tab" aria-selected={modo === "dia"} className={modo === "dia" ? "on" : ""} onClick={() => setModo("dia")}>Dia</button>
@@ -982,6 +1032,8 @@ function ListaDoDia({ diaSel, atendimentos, eventos, gcal, onEditar, onLancar, o
   const recebido = atendimentos.filter(a => a.data === diaSel).reduce((x, a) => x + a.valor, 0);
   const aReceber = linhas.filter(l => !l.reg).reduce((x, l) => x + (l.ev.semServico ? 0 : Math.max(0, l.ev.valor - l.ev.sinal)), 0);
   const isFuturo = diaSel > hj;
+  const { conflitos, livres } = analisarDia(evDia);
+  const livreAntes = diaSel >= hj ? Object.fromEntries(livres.map(l => [l.antesDe, l])) : {};
   const editar = (a) => onEditar(a, { comData:true, comServico:true, onSalvo: onDataMudou });
   return (
     <>
@@ -994,11 +1046,20 @@ function ListaDoDia({ diaSel, atendimentos, eventos, gcal, onEditar, onLancar, o
         <div className="banner bn-warn"><Icon n="alert" /><span><b>Tem atendimento sem nome de cliente neste dia.</b> Se foi de alguém da agenda, toque nele e escolha a cliente. Assim não conta duas vezes na previsão.</span></div>
       )}
 
+      {conflitos.map(([a, b]) => (
+        <div className="banner bn-err" key={a.id + b.id} role="alert"><Icon n="alert" /><span><b>Horários batendo:</b> {a.nome} está das {a.hora} às {a.fim} e {b.nome} começa às {b.hora}. Confira na agenda do Google.</span></div>
+      ))}
+
       <section className="card" aria-label="Clientes do dia">
         {linhas.length === 0 && foraAgenda.length === 0 && (
           <p style={{ padding:"16px", color:"var(--text-3)", fontSize:14 }}>{gcal.status === "ok" ? "Nenhuma cliente marcada neste dia." : "Nenhum atendimento neste dia."}</p>
         )}
-        {linhas.map(({ ev, reg }) => <LinhaEvento key={ev.id} ev={ev} reg={reg} podeRegistrar={ev.data <= hj} onRegistrar={onRegistrarEvento} onIgnorar={onIgnorarEvento} onAbrir={editar} />)}
+        {linhas.map(({ ev, reg }) => (
+          <Fragment key={ev.id}>
+            {livreAntes[ev.id] && <div className="row livre"><span className="time">{minParaHora(livreAntes[ev.id].de)}</span><div className="r-main"><small>Livre até {minParaHora(livreAntes[ev.id].ate)} · {duracaoTexto(livreAntes[ev.id].ate - livreAntes[ev.id].de)}</small></div></div>}
+            <LinhaEvento ev={ev} reg={reg} podeRegistrar={ev.data <= hj} onRegistrar={onRegistrarEvento} onIgnorar={onIgnorarEvento} onAbrir={editar} />
+          </Fragment>
+        ))}
         {foraAgenda.length > 0 && linhas.length > 0 && <div className="card-h" style={{ borderTop:"1px solid var(--border)" }}><h3 style={{ fontSize:14 }}>Registrados fora da agenda</h3></div>}
         {foraAgenda.map(a => <LinhaAtendimento key={a.id} a={a} onClick={() => editar(a)} />)}
       </section>
@@ -1410,9 +1471,460 @@ function AbaRelatorios({ atendimentos, onRegistrar, onAjustes }) {
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
+// CLIENTES (histórico, telefones, ranking do ano e lembretes)
+// ══════════════════════════════════════════════════════════════════════════════
+const DDD_PADRAO = "51";
+const MSG_LEMBRETE_PADRAO = "Oi, {nome}! Tudo bem? Passando para lembrar do seu horário {dia} às {hora}. Posso confirmar?";
+const chaveCliente = (nome) => normFrase(nome);
+
+// Guarda só os dígitos, já com 55 + DDD: "51 99999-8888" → "5551999998888"
+function limparTelefone(bruto) {
+  const txt = String(bruto || "").trim();
+  let d = txt.replace(/\D/g, "");
+  if (!d) return "";
+  if (txt.startsWith("+")) return d;
+  d = d.replace(/^0+/, "");
+  if (d.startsWith("55") && d.length >= 12) return d;
+  if (d.length === 8 || d.length === 9) return "55" + DDD_PADRAO + d;
+  if (d.length === 10 || d.length === 11) return "55" + d;
+  return d;
+}
+const telefoneValido = (d) => /^\d{10,15}$/.test(d || "");
+function mostrarTelefone(d) {
+  if (!d) return "";
+  if (d.startsWith("55") && (d.length === 12 || d.length === 13)) { const n = d.slice(4); return `(${d.slice(2, 4)}) ${n.slice(0, n.length - 4)}-${n.slice(-4)}`; }
+  return "+" + d;
+}
+const linkWhats = (tel, msg) => `https://wa.me/${tel}${msg ? "?text=" + encodeURIComponent(msg) : ""}`;
+
+// ── Leitura de arquivos de contatos (.vcf do celular/iCloud/Google ou .csv do Google Contatos) ──
+function decodQP(v) {
+  try { return decodeURIComponent(escape(v.replace(/=([0-9A-F]{2})/gi, (_, h) => String.fromCharCode(parseInt(h, 16))))); } catch { return v; }
+}
+function lerCsv(t) {
+  const linhas = []; let cel = "", linha = [], aspas = false;
+  for (let i = 0; i < t.length; i++) {
+    const c = t[i];
+    if (aspas) { if (c === '"') { if (t[i + 1] === '"') { cel += '"'; i++; } else aspas = false; } else cel += c; }
+    else if (c === '"') aspas = true;
+    else if (c === ",") { linha.push(cel); cel = ""; }
+    else if (c === "\n") { linha.push(cel); linhas.push(linha); linha = []; cel = ""; }
+    else if (c !== "\r") cel += c;
+  }
+  if (cel || linha.length) { linha.push(cel); linhas.push(linha); }
+  return linhas;
+}
+function lerContatos(texto) {
+  const out = [];
+  const add = (nome, telBruto) => { const tel = limparTelefone(telBruto); const n = String(nome || "").replace(/\\([,;])/g, "$1").replace(/\s+/g, " ").trim(); if (n && telefoneValido(tel)) out.push({ nome: n, tel }); };
+  if (/BEGIN:VCARD/i.test(texto)) {
+    const t = texto.replace(/=\r?\n/g, "").replace(/\r?\n[ \t]/g, "");
+    for (const bloco of t.split(/BEGIN:VCARD/i).slice(1)) {
+      let fn = "", n = ""; const tels = [];
+      for (const linha of bloco.split(/\r?\n/)) {
+        const i = linha.indexOf(":"); if (i < 0) continue;
+        const campo = linha.slice(0, i).toUpperCase(); let val = linha.slice(i + 1).trim();
+        if (campo.includes("QUOTED-PRINTABLE")) val = decodQP(val);
+        const base = campo.split(";")[0].split(".").pop();
+        if (base === "FN") fn = val;
+        else if (base === "N") { const p = val.split(";"); n = [p[1], p[2], p[0]].filter(Boolean).join(" "); }
+        else if (base === "TEL") tels.push(val);
+      }
+      tels.forEach(tl => add(fn || n, tl));
+    }
+  } else {
+    const linhas = lerCsv(texto.replace(/^\uFEFF/, ""));
+    const cab = (linhas[0] || []).map(c => c.trim().toLowerCase());
+    const col = (nome) => cab.indexOf(nome);
+    const iNome = col("name"), iPri = col("first name"), iMeio = col("middle name"), iUlt = col("last name");
+    const iTels = cab.map((c, i) => /^phone \d+ - value$/.test(c) || c === "phone" || c === "telefone" ? i : -1).filter(i => i >= 0);
+    for (const l of linhas.slice(1)) {
+      const nome = (iNome >= 0 && l[iNome]) || [l[iPri], l[iMeio], l[iUlt]].filter(Boolean).join(" ");
+      iTels.forEach(i => String(l[i] || "").split(":::").forEach(tl => add(nome, tl)));
+    }
+  }
+  return out;
+}
+// Contatos parecidos com o nome que a Val escreve na agenda ("Jaque" → "Jaque Souza", "Jaqueline Cliente")
+function sugerirContatos(nomeCliente, contatos) {
+  const ck = chaveCliente(nomeCliente), ct = ck.split(" ");
+  const res = [];
+  for (const c of contatos) {
+    const nk = normFrase(c.nome); if (!nk) continue;
+    const nt = nk.split(" ");
+    let p = 0;
+    if (nk === ck) p = 100;
+    else if (nk.startsWith(ck + " ")) p = 80;
+    else if (ct.length > 1 && ct.every(w => nt.some(x => x === w || (w.length === 1 && x.startsWith(w))))) p = 70;
+    else if (nt[0] === ct[0]) p = 50;
+    else if (ct[0].length >= 4 && nt.includes(ct[0])) p = 40;
+    else if (ct[0].length >= 4 && nt[0].startsWith(ct[0])) p = 30;
+    if (p) res.push({ ...c, p });
+  }
+  return res.sort((a, b) => b.p - a.p || a.nome.localeCompare(b.nome)).slice(0, 8);
+}
+
+// Junta atendimentos registrados + agenda (passado sem registro = estimado; futuro = próximos horários)
+function montarClientes({ atendimentos, itensHist, itensFuturos, ano }) {
+  const hj = today();
+  const mapa = new Map();
+  const pega = (nome) => {
+    const k = chaveCliente(nome); if (!k) return null;
+    let c = mapa.get(k);
+    if (!c) { c = { k, nome: String(nome).trim(), dias: new Map(), gasto: 0, proximos: [], cliente: false, estimados: 0 }; mapa.set(k, c); }
+    return c;
+  };
+  const dia = (c, data) => { let d = c.dias.get(data); if (!d) { d = { data, servicos: [], total: 0, estimado: false }; c.dias.set(data, d); } return d; };
+
+  for (const a of atendimentos) {
+    if (!a.cliente || !String(a.data).startsWith(ano)) continue;
+    const c = pega(a.cliente); if (!c) continue;
+    c.cliente = true;
+    const d = dia(c, a.data); d.servicos.push(a.servicoNome); d.total += Number(a.valor) || 0; c.gasto += Number(a.valor) || 0;
+  }
+  const semServico = [];
+  for (const ev of itensHist) {
+    if (ev.data >= hj || !ev.data.startsWith(ano)) continue;
+    const existente = mapa.get(chaveCliente(ev.nome));
+    if (existente && existente.dias.has(ev.data) && !existente.dias.get(ev.data).estimado) continue; // já registrado no app: vale o registro
+    if (ev.semServico && !ev.gratis) { semServico.push(ev); continue; }
+    const c = pega(ev.nome); if (!c) continue;
+    c.cliente = true; c.estimados++;
+    const d = dia(c, ev.data); d.estimado = true;
+    ev.servicos.forEach(sv => d.servicos.push(sv.nome));
+    if (ev.gratis && !ev.servicos.length) d.servicos.push("Cortesia");
+    d.total += ev.valor; c.gasto += ev.valor;
+  }
+  // Evento sem serviço no título só conta como visita de quem já é cliente (o resto pode ser compromisso pessoal)
+  for (const ev of semServico) {
+    const c = mapa.get(chaveCliente(ev.nome));
+    if (!c || !c.cliente || c.dias.has(ev.data)) continue;
+    c.estimados++;
+    const d = dia(c, ev.data); d.estimado = true; d.servicos.push("Serviço não informado");
+  }
+  for (const ev of itensFuturos) {
+    if (ev.data < hj || registroDoEvento(ev, atendimentos)) continue;
+    let c = mapa.get(chaveCliente(ev.nome));
+    if (!c) { if (ev.semServico && !ev.gratis) continue; c = pega(ev.nome); if (!c) continue; c.cliente = true; }
+    c.proximos.push(ev);
+  }
+  return [...mapa.values()].filter(c => c.cliente).map(c => {
+    const dias = [...c.dias.values()].sort((a, b) => b.data.localeCompare(a.data));
+    const cont = {};
+    dias.forEach(d => d.servicos.forEach(s => { cont[s] = (cont[s] || 0) + 1; }));
+    return {
+      k: c.k, nome: c.nome, visitas: dias.length, gasto: c.gasto, ultima: dias[0] ? dias[0].data : "", dias, estimados: c.estimados,
+      proximos: c.proximos.sort((a, b) => (a.data + a.hora).localeCompare(b.data + b.hora)),
+      top: Object.entries(cont).sort((a, b) => b[1] - a[1]).slice(0, 4),
+    };
+  });
+}
+
+function textoLembrete(modelo, ev, quando) {
+  const [, m, d] = ev.data.split("-").map(Number);
+  const dt = new Date(ev.data + "T12:00:00");
+  const dia = quando === 0 ? "hoje" : quando === 1 ? "amanhã" : `${DIAS_LONGOS[dt.getDay()].toLowerCase()}, dia ${d}/${String(m).padStart(2, "0")}`;
+  return (modelo || MSG_LEMBRETE_PADRAO).replace(/\{nome\}/g, ev.nome.split(/\s+/)[0]).replace(/\{dia\}/g, dia).replace(/\{hora\}/g, ev.hora);
+}
+
+// Cartão do Início: lembretes de amanhã, um toque para abrir o WhatsApp com a mensagem pronta
+function CartaoLembretes({ eventos, extra, onSalvarExtra, onAbrirCliente }) {
+  const [quando, setQuando] = useState(1);
+  const [editando, setEditando] = useState(false);
+  const [rascunho, setRascunho] = useState("");
+  const { toast } = useUI();
+  const dataDe = (n) => { const d = new Date(); d.setDate(d.getDate() + n); return isoLocal(d); };
+  const tels = useMemo(() => Object.fromEntries((extra.lista || []).filter(c => c.tel).map(c => [c.k, c.tel])), [extra.lista]);
+  const doDia = (n) => eventos.filter(e => e.data === dataDe(n) && (!e.semServico || tels[chaveCliente(e.nome)])).sort((a, b) => a.hora.localeCompare(b.hora));
+  const amanha = doDia(1), depois = doDia(2);
+  if (!amanha.length && !depois.length) return null;
+  const lista = quando === 1 ? amanha : depois;
+  const enviados = extra.lembretes || {};
+  const faltam = lista.filter(e => !enviados[e.id] && tels[chaveCliente(e.nome)]).length;
+
+  function marcar(ev) {
+    const limite = dataDe(-10);
+    const lembretes = Object.fromEntries(Object.entries({ ...enviados, [ev.id]: today() }).filter(([, d]) => d >= limite));
+    onSalvarExtra({ ...extra, lembretes });
+  }
+  return (
+    <section className="card" aria-label="Lembretes de WhatsApp">
+      <div className="card-h"><h3>Lembretes</h3><button className="link" onClick={() => { setRascunho(extra.msg || MSG_LEMBRETE_PADRAO); setEditando(true); }}>Editar mensagem</button></div>
+      <div style={{ padding:"0 16px 10px" }}>
+        <div className="seg" role="tablist" aria-label="Dia dos lembretes">
+          <button role="tab" aria-selected={quando === 1} className={quando === 1 ? "on" : ""} onClick={() => setQuando(1)}>Amanhã{amanha.length ? ` · ${amanha.length}` : ""}</button>
+          <button role="tab" aria-selected={quando === 2} className={quando === 2 ? "on" : ""} onClick={() => setQuando(2)}>Depois de amanhã{depois.length ? ` · ${depois.length}` : ""}</button>
+        </div>
+      </div>
+      {lista.length === 0 && <p style={{ padding:"0 16px 14px", color:"var(--text-3)", fontSize:14 }}>Nenhuma cliente marcada nesse dia.</p>}
+      {lista.length > 0 && faltam === 0 && lista.every(e => tels[chaveCliente(e.nome)]) && <p style={{ padding:"0 16px 10px", color:"var(--success)", fontSize:14, fontWeight:600 }}>Todos os lembretes desse dia já foram enviados.</p>}
+      {lista.map(ev => {
+        const tel = tels[chaveCliente(ev.nome)];
+        const enviado = !!enviados[ev.id];
+        return (
+          <div className={"row" + (enviado ? " done" : "")} key={ev.id}>
+            <span className="time">{ev.hora}</span>
+            <div className="r-main"><b>{ev.nome}</b><small>{enviado ? <span className="badge b-ok"><Icon n="check" className="i i-sm" />Lembrete enviado</span> : tel ? mostrarTelefone(tel) : "Sem telefone salvo"}</small></div>
+            {tel
+              ? <a className={"btn btn-sm " + (enviado ? "btn-ghost" : "btn-soft")} href={linkWhats(tel, textoLembrete(extra.msg, ev, quando))} target="_blank" rel="noopener" onClick={() => marcar(ev)}><Icon n="chat" />{enviado ? "De novo" : "Lembrar"}</a>
+              : <button className="btn btn-ghost btn-sm" onClick={() => onAbrirCliente(ev.nome)}><Icon n="phone" />Pôr telefone</button>}
+          </div>
+        );
+      })}
+      {editando && (
+        <Sheet onClose={() => setEditando(false)} title="Mensagem do lembrete" sub="O app troca {nome}, {dia} e {hora} pelos dados de cada cliente."
+          footer={<><button className="btn btn-ghost" onClick={() => setRascunho(MSG_LEMBRETE_PADRAO)}>Voltar ao padrão</button><button className="btn btn-primary" style={{ flex:1 }} disabled={!rascunho.trim()} onClick={() => { onSalvarExtra({ ...extra, msg: rascunho.trim() }); setEditando(false); toast("Mensagem salva"); }}><Icon n="check" />Salvar</button></>}>
+          <div className="field">
+            <label htmlFor="lem-msg">Texto</label>
+            <textarea id="lem-msg" className="input" rows={5} style={{ height:"auto", paddingBlock:12, lineHeight:1.45 }} value={rascunho} onChange={e => setRascunho(e.target.value)} maxLength={500} />
+          </div>
+          <div className="banner bn-info"><Icon n="chat" /><span><b>Como vai ficar:</b> {textoLembrete(rascunho, { nome: "Ana", data: dataDe(1), hora: "14:00" }, 1)}</span></div>
+        </Sheet>
+      )}
+    </section>
+  );
+}
+
+// Importar contatos: lê os arquivos no próprio celular e só salva os telefones que a Val confirmar
+function ImportarContatos({ clientes, extra, onSalvarExtra, onClose }) {
+  const { toast } = useUI();
+  const ref = useRef(null);
+  const [contatos, setContatos] = useState(null);
+  const [arquivos, setArquivos] = useState(0);
+  const [escolhas, setEscolhas] = useState({});
+  const [erro, setErro] = useState("");
+  const telDe = useMemo(() => Object.fromEntries((extra.lista || []).filter(c => c.tel).map(c => [c.k, c.tel])), [extra.lista]);
+
+  async function escolher(e) {
+    const arqs = [...(e.target.files || [])];
+    e.target.value = "";
+    if (!arqs.length) return;
+    setErro("");
+    const vistos = new Set((contatos || []).map(c => c.tel + "|" + normFrase(c.nome)));
+    const todos = [...(contatos || [])];
+    for (const a of arqs) {
+      try {
+        const txt = await a.text();
+        lerContatos(txt).forEach(c => { const k = c.tel + "|" + normFrase(c.nome); if (!vistos.has(k)) { vistos.add(k); todos.push(c); } });
+      } catch {}
+    }
+    if (!todos.length) { setErro("Não achei contatos com telefone nesse arquivo. Envie o arquivo .vcf (ou .csv do Google Contatos)."); return; }
+    setArquivos(n => n + arqs.length);
+    setContatos(todos);
+    // Pré-marca só quando existe um único contato claramente igual
+    const pre = { ...escolhas };
+    clientes.filter(c => !telDe[c.k]).forEach(c => {
+      if (pre[c.k] !== undefined) return;
+      const s = sugerirContatos(c.nome, todos);
+      if (s.length && s[0].p >= 70 && (s.length === 1 || s[1].p < s[0].p)) pre[c.k] = s[0].tel;
+    });
+    setEscolhas(pre);
+  }
+  const semTel = clientes.filter(c => !telDe[c.k]);
+  const linhas = contatos ? semTel.map(c => ({ c, sug: sugerirContatos(c.nome, contatos) })).filter(l => l.sug.length).sort((a, b) => b.c.visitas - a.c.visitas) : [];
+  const marcados = linhas.filter(l => escolhas[l.c.k]).length;
+
+  function salvar() {
+    const porK = new Map((extra.lista || []).map(c => [c.k, c]));
+    linhas.forEach(({ c }) => { const tel = escolhas[c.k]; if (tel) porK.set(c.k, { ...(porK.get(c.k) || { k: c.k, nome: c.nome }), tel }); });
+    onSalvarExtra({ ...extra, lista: [...porK.values()] });
+    toast(`${marcados} telefone${marcados > 1 ? "s" : ""} salvo${marcados > 1 ? "s" : ""}`);
+    onClose();
+  }
+  return (
+    <Sheet onClose={onClose} tall title="Importar contatos" sub={contatos ? `${contatos.length} contatos lidos de ${arquivos} arquivo${arquivos > 1 ? "s" : ""}. Confira quem é quem.` : "Traga os telefones do celular e das contas de e-mail."}
+      footer={contatos ? <button className="btn btn-primary btn-block" disabled={!marcados} onClick={salvar}><Icon n="check" />Salvar {marcados || ""} telefone{marcados === 1 ? "" : "s"}</button> : null}>
+      <input ref={ref} type="file" multiple accept=".vcf,.csv,text/vcard,text/x-vcard,text/csv" onChange={escolher} style={{ display:"none" }} aria-label="Arquivos de contatos" />
+      {!contatos && <>
+        <div className="banner bn-info"><Icon n="shield" /><span>O arquivo é lido só neste aparelho. O app guarda <b>apenas os telefones das clientes que você confirmar</b>, não a agenda de contatos inteira.</span></div>
+        <section className="card"><div className="card-b" style={{ display:"grid", gap:10, fontSize:14 }}>
+          <b>No iPhone (pega celular + e-mails de uma vez)</b>
+          <ol style={{ paddingLeft:20, display:"grid", gap:4 }}><li>Abra o app <b>Contatos</b> e toque em <b>Listas</b> (canto de cima).</li><li>Segure o dedo em <b>Todos os Contatos</b> e toque em <b>Exportar</b>.</li><li>Escolha <b>Salvar em Arquivos</b>.</li></ol>
+          <b>No Google (para cada e-mail)</b>
+          <ol style={{ paddingLeft:20, display:"grid", gap:4 }}><li>Abra <b>contacts.google.com</b> com a conta.</li><li>Toque em <b>Exportar</b> e escolha <b>vCard</b>.</li></ol>
+          <span style={{ color:"var(--text-2)" }}>Pode escolher vários arquivos de uma vez. O app junta tudo e tira os repetidos.</span>
+        </div></section>
+        <button className="btn btn-primary btn-lg btn-block" onClick={() => ref.current && ref.current.click()}><Icon n="up" />Escolher arquivos de contatos</button>
+        {erro && <p className="help err" role="alert"><Icon n="alert" className="i i-sm" />{erro}</p>}
+      </>}
+      {contatos && linhas.length === 0 && <div className="empty"><div className="e-ic"><Icon n="users" /></div><h3>Nenhum contato parecido</h3><p>{semTel.length === 0 ? "Todas as clientes já têm telefone." : "Os nomes dos contatos não batem com os nomes da agenda. Dá para pôr o telefone direto na ficha da cliente."}</p></div>}
+      {contatos && <button className="btn btn-soft btn-block" onClick={() => ref.current && ref.current.click()}><Icon n="plus" />Juntar outro arquivo de contatos</button>}
+      {contatos && linhas.length > 0 && (
+        <section className="card" aria-label="Clientes e contatos">
+          {linhas.map(({ c, sug }) => (
+            <div className="row" key={c.k} style={{ flexWrap:"wrap", rowGap:8 }}>
+              <div className="r-main"><b>{c.nome}</b><small>{c.visitas} visita{c.visitas === 1 ? "" : "s"}</small></div>
+              <select className="input" aria-label={`Contato de ${c.nome}`} style={{ flex:"1 1 100%", height:48, borderColor: escolhas[c.k] ? "var(--primary)" : undefined }} value={escolhas[c.k] || ""} onChange={e => setEscolhas({ ...escolhas, [c.k]: e.target.value })}>
+                <option value="">Nenhum destes</option>
+                {sug.map(s => <option key={s.tel + s.nome} value={s.tel}>{s.nome} · {mostrarTelefone(s.tel)}</option>)}
+              </select>
+            </div>
+          ))}
+        </section>
+      )}
+    </Sheet>
+  );
+}
+
+function AbaClientes({ atendimentos, eventos, itensHist, histStatus, ano, setAno, extra, onSalvarExtra, onVoltar, clienteInicial, onRecarregarHist }) {
+  const { toast } = useUI();
+  const [sel, setSel] = useState(clienteInicial ? chaveCliente(clienteInicial) : null);
+  const [busca, setBusca] = useState("");
+  const [ordem, setOrdem] = useState("visitas");
+  const [importando, setImportando] = useState(false);
+  const [telEdit, setTelEdit] = useState(null);
+  const anoAtual = today().slice(0, 4);
+  const anos = [String(Number(anoAtual) - 1), anoAtual];
+  useEffect(() => { window.scrollTo(0, 0); setTelEdit(null); }, [sel]);
+
+  const clientes = useMemo(() => montarClientes({ atendimentos, itensHist, itensFuturos: eventos, ano }), [atendimentos, itensHist, eventos, ano]);
+  const extraDe = useMemo(() => Object.fromEntries((extra.lista || []).map(c => [c.k, c])), [extra.lista]);
+  const porVisitas = useMemo(() => [...clientes].sort((a, b) => b.visitas - a.visitas || b.gasto - a.gasto || a.nome.localeCompare(b.nome)), [clientes]);
+  const posicao = useMemo(() => Object.fromEntries(porVisitas.map((c, i) => [c.k, i + 1])), [porVisitas]);
+  const totalVisitas = clientes.reduce((x, c) => x + c.visitas, 0);
+  const temEstimado = clientes.some(c => c.estimados > 0);
+
+  function salvarCampo(c, campo, valor) {
+    const porK = new Map((extra.lista || []).map(x => [x.k, x]));
+    porK.set(c.k, { ...(porK.get(c.k) || { k: c.k, nome: c.nome }), [campo]: valor });
+    onSalvarExtra({ ...extra, lista: [...porK.values()] });
+  }
+
+  // ── Ficha da cliente ──
+  if (sel) {
+    const c = clientes.find(x => x.k === sel) || { k: sel, nome: clienteInicial || (extraDe[sel] && extraDe[sel].nome) || sel, visitas: 0, gasto: 0, ultima: "", dias: [], proximos: [], top: [], estimados: 0 };
+    const ex = extraDe[c.k] || {};
+    const salvarTel = () => {
+      if (telEdit === null) return;
+      const tel = limparTelefone(telEdit);
+      if (telEdit.trim() && !telefoneValido(tel)) { toast("Confira o número: precisa do DDD + telefone", { icone: "alert", erro: true }); return; }
+      salvarCampo(c, "tel", tel); setTelEdit(null); toast(tel ? "Telefone salvo" : "Telefone removido");
+    };
+    return (
+      <div className="page">
+        <header className="page-head">
+          <button className="icon-btn" onClick={() => (clienteInicial ? onVoltar() : setSel(null))} aria-label="Voltar"><Icon n="back" /></button>
+          <div className="ph-main"><h1>{c.nome}</h1><small>{c.visitas > 0 ? `${posicao[c.k]}ª que mais veio em ${ano}` : `Sem visitas em ${ano}`}</small></div>
+        </header>
+
+        <section className="card" aria-label="Telefone">
+          {ex.tel && telEdit === null ? (
+            <div className="card-b" style={{ display:"grid", gap:12 }}>
+              <div style={{ display:"flex", alignItems:"center", gap:12 }}>
+                <div className="ic-box ic-ok"><Icon n="phone" /></div>
+                <div style={{ flex:1, minWidth:0 }}><b style={{ font:"700 18px var(--font-display)", display:"block", whiteSpace:"nowrap" }}>{mostrarTelefone(ex.tel)}</b><small style={{ color:"var(--text-3)", fontSize:13 }}>Telefone salvo</small></div>
+                <button className="icon-btn" onClick={() => setTelEdit(mostrarTelefone(ex.tel))} aria-label="Editar telefone"><Icon n="edit" /></button>
+              </div>
+              <a className="btn btn-soft btn-block" href={linkWhats(ex.tel)} target="_blank" rel="noopener"><Icon n="chat" />Conversar no WhatsApp</a>
+            </div>
+          ) : (
+            <div className="card-b" style={{ display:"grid", gap:10 }}>
+              <div className="field"><label htmlFor="cli-tel">Telefone (WhatsApp)</label>
+                <input id="cli-tel" className="input" type="tel" inputMode="tel" autoComplete="off" placeholder="(51) 99999-9999" value={telEdit || ""} onChange={e => setTelEdit(e.target.value)} onKeyDown={e => { if (e.key === "Enter") salvarTel(); }} /></div>
+              <div style={{ display:"flex", gap:8 }}>
+                {ex.tel && <button className="btn btn-ghost" onClick={() => setTelEdit(null)}>Cancelar</button>}
+                <button className="btn btn-primary" style={{ flex:1 }} disabled={telEdit === null || (!telEdit.trim() && !ex.tel)} onClick={salvarTel}><Icon n="check" />Salvar telefone</button>
+              </div>
+            </div>
+          )}
+        </section>
+
+        <div className="kpis">
+          <div className="kpi"><small>Visitas em {ano}</small><b>{c.visitas}</b></div>
+          <div className="kpi"><small>Gastou em {ano}</small><b>{fmtCompact(c.gasto)}</b></div>
+          <div className="kpi"><small>Média por visita</small><b>{c.visitas ? fmtCompact(c.gasto / c.visitas) : "–"}</b></div>
+          <div className="kpi"><small>Última visita</small><b style={{ fontSize:18 }}>{c.ultima ? diaCurto(c.ultima) : "–"}</b></div>
+        </div>
+
+        {c.proximos.length > 0 && (
+          <section className="card" aria-label="Próximos horários">
+            <div className="card-h"><h3>Próximos horários</h3><span className="badge b-pri">{c.proximos.length}</span></div>
+            {c.proximos.map(ev => (
+              <div className="row" key={ev.id}><span className="time">{ev.hora}</span><div className="r-main"><b>{diaLabel(ev.data)}</b><small>{ev.servicos.map(x => x.nome).join(" + ") || ev.titulo}</small></div>{!ev.semServico && !ev.gratis && <div className="r-val" style={{ fontSize:15 }}>{fmtV(ev.valor)}</div>}</div>
+            ))}
+          </section>
+        )}
+
+        {c.top.length > 0 && (
+          <section className="card" aria-label="O que mais faz">
+            <div className="card-h"><h3>O que mais faz</h3></div>
+            {c.top.map(([nome, n]) => <div className="row" key={nome} style={{ minHeight:48 }}><div className="r-main"><b style={{ fontWeight:500 }}>{nome}</b></div><span className="badge b-neutral">{n}x</span></div>)}
+          </section>
+        )}
+
+        <section className="card" aria-label="Histórico">
+          <div className="card-h"><h3>Histórico de {ano}</h3></div>
+          {c.dias.length === 0 && <p style={{ padding:"0 16px 14px", color:"var(--text-3)", fontSize:14 }}>Nenhuma visita neste ano.</p>}
+          {c.dias.map(d => (
+            <div className="row" key={d.data}>
+              <div className="r-main"><b>{diaLabel(d.data)}</b><small>{d.servicos.join(" + ")}{d.estimado && <span className="badge b-neutral">pela agenda</span>}</small></div>
+              <div className="r-val" style={{ fontSize:15 }}>{d.total > 0 ? fmtV(d.total) : "–"}</div>
+            </div>
+          ))}
+        </section>
+
+        <div className="field">
+          <label htmlFor="cli-obs">Anotações</label>
+          <textarea id="cli-obs" className="input" rows={3} style={{ height:"auto", paddingBlock:12, lineHeight:1.45 }} defaultValue={ex.obs || ""} key={c.k} maxLength={600} placeholder="Ex.: prefere de manhã, alergia a acetona, cor favorita" onBlur={e => { const v = e.target.value.trim(); if (v !== (ex.obs || "")) { salvarCampo(c, "obs", v); toast("Anotação salva"); } }} />
+        </div>
+      </div>
+    );
+  }
+
+  // ── Lista e ranking ──
+  const q = normFrase(busca);
+  const lista = (ordem === "gasto" ? [...clientes].sort((a, b) => b.gasto - a.gasto || b.visitas - a.visitas) : ordem === "nome" ? [...clientes].sort((a, b) => a.nome.localeCompare(b.nome)) : porVisitas)
+    .filter(c => !q || c.k.includes(q));
+  const comTel = clientes.filter(c => extraDe[c.k] && extraDe[c.k].tel).length;
+  return (
+    <div className="page">
+      <header className="page-head">
+        <button className="icon-btn" onClick={onVoltar} aria-label="Voltar"><Icon n="back" /></button>
+        <div className="ph-main"><h1>Clientes</h1><small>{histStatus === "carregando" ? <span className="sync busy">Lendo a agenda de {ano}…</span> : `${clientes.length} clientes em ${ano} · ${totalVisitas} visitas`}</small></div>
+      </header>
+
+      <div className="seg" role="tablist" aria-label="Ano">
+        {anos.map(a => <button key={a} role="tab" aria-selected={a === ano} className={a === ano ? "on" : ""} onClick={() => setAno(a)}>{a}</button>)}
+      </div>
+
+      {histStatus === "erro" && <div className="banner bn-err" style={{ alignItems:"center" }}><Icon n="alert" /><span style={{ flex:1 }}>Não deu para ler a agenda de {ano}. O ranking está só com o que foi registrado no app.</span><button className="btn btn-sm" style={{ color:"var(--danger)" }} onClick={onRecarregarHist}>Tentar</button></div>}
+      {histStatus === "sem-agenda" && <div className="banner bn-info"><Icon n="cal" /><span>Com a conexão permanente da agenda ligada (Ajustes → Google Agenda), o app também conta as visitas de antes dele existir.</span></div>}
+      {temEstimado && histStatus === "ok" && <div className="banner bn-info"><Icon n="cal" /><span>Visitas sem registro no app vêm da agenda, com <b>valor estimado</b> pela tabela de hoje.</span></div>}
+
+      <section className="card" aria-label="Telefones">
+        <button className="setting" onClick={() => setImportando(true)}>
+          <div className="ic-box ic-pri"><Icon n="phone" /></div>
+          <div className="s-main"><b>Telefones das clientes</b><small>{comTel} de {clientes.length} com WhatsApp salvo · importar contatos</small></div><Icon n="chev" className="i chev" />
+        </button>
+      </section>
+
+      <div className="field"><label htmlFor="cli-busca" className="sr">Buscar cliente</label>
+        <input id="cli-busca" className="input" type="search" placeholder="Buscar cliente" value={busca} onChange={e => setBusca(e.target.value)} autoComplete="off" /></div>
+      <div className="chips" role="tablist" aria-label="Ordem">
+        {[["visitas", "Mais vieram"], ["gasto", "Mais gastaram"], ["nome", "A–Z"]].map(([id, rot]) => <button key={id} role="tab" aria-selected={ordem === id} className={"chip" + (ordem === id ? " on" : "")} onClick={() => setOrdem(id)}>{rot}</button>)}
+      </div>
+
+      <section className="card" aria-label="Lista de clientes">
+        {lista.length === 0 && (
+          <div className="empty"><div className="e-ic"><Icon n="users" /></div><h3>{q ? "Nenhuma cliente com esse nome" : `Nenhuma cliente em ${ano} ainda`}</h3><p>{q ? "Confira como o nome está escrito na agenda." : "As clientes aparecem aqui conforme você registra atendimentos com o nome delas."}</p></div>
+        )}
+        {lista.map((c, i) => (
+          <button className="row" key={c.k} onClick={() => setSel(c.k)}>
+            {ordem !== "nome" && !q ? <span className={"pos" + (i < 3 ? " top" : "")}>{i + 1}</span> : <span className="pos">{c.nome.charAt(0).toUpperCase()}</span>}
+            <div className="r-main"><b>{c.nome}</b><small>{c.visitas} visita{c.visitas === 1 ? "" : "s"}{c.ultima ? ` · última em ${diaCurto(c.ultima)}` : ""}{c.proximos.length ? " · tem horário marcado" : ""}</small></div>
+            <div className="r-val" style={{ fontSize:15 }}>{fmtCompact(c.gasto)}</div>
+          </button>
+        ))}
+      </section>
+      {importando && <ImportarContatos clientes={porVisitas} extra={extra} onSalvarExtra={onSalvarExtra} onClose={() => setImportando(false)} />}
+    </div>
+  );
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
 // ABA AJUSTES
 // ══════════════════════════════════════════════════════════════════════════════
-function AbaAjustes({ servicos, salvarServicos, atendimentos, salvarAtendimentos, onLogout, usuario, syncStatus, ultimoBackup, tema, setTema, onEditar, subInicial, onVoltarInicio, gcal, agendaId, meta, onSalvarConfig, onConectarAgenda, onDesconectarAgenda, ignorar, icsUrl }) {
+function AbaAjustes({ clientesExtra, onSalvarClientesExtra, servicos, salvarServicos, atendimentos, salvarAtendimentos, onLogout, usuario, syncStatus, ultimoBackup, tema, setTema, onEditar, subInicial, onVoltarInicio, gcal, agendaId, meta, onSalvarConfig, onConectarAgenda, onDesconectarAgenda, ignorar, icsUrl }) {
   const { toast, confirmar } = useUI();
   const [sub, setSub] = useState(subInicial || null);
   const [agendaLocal, setAgendaLocal] = useState(agendaId);
@@ -1453,6 +1965,7 @@ function AbaAjustes({ servicos, salvarServicos, atendimentos, salvarAtendimentos
       app: "Studio Val Pinheiro", tipo: "backup-completo", versao: 1,
       exportadoEm: new Date().toISOString(), conta: usuario ? usuario.email : null,
       totalAtendimentos: atendimentos.length, atendimentos, servicos,
+      clientes: (clientesExtra && clientesExtra.lista) || [],
     };
     const nome = `studio-val-pinheiro-backup-${today()}.json`;
     const blob = new Blob([JSON.stringify(dados, null, 2)], { type: "application/json" });
@@ -1483,6 +1996,12 @@ function AbaAjustes({ servicos, salvarServicos, atendimentos, salvarAtendimentos
         const dados = JSON.parse(leitor.result);
         const lista = Array.isArray(dados) ? dados : dados.atendimentos;
         if (!Array.isArray(lista)) throw new Error("formato");
+        // Telefones e anotações do backup: só entram os de clientes que ainda não têm ficha (nunca sobrescreve)
+        if (!Array.isArray(dados) && Array.isArray(dados.clientes) && clientesExtra && onSalvarClientesExtra) {
+          const tem = new Set((clientesExtra.lista || []).map(c => c.k));
+          const faltam = dados.clientes.filter(c => c && typeof c.k === "string" && !tem.has(c.k));
+          if (faltam.length) onSalvarClientesExtra({ ...clientesExtra, lista: [...(clientesExtra.lista || []), ...faltam] });
+        }
         const validos = lista.filter(a => a && a.id != null && typeof a.data === "string" && typeof a.valor === "number");
         const existentes = new Set(atendimentos.map(a => String(a.id)));
         const novos = validos.filter(a => !existentes.has(String(a.id)));
@@ -1802,6 +2321,13 @@ export default function App() {
   const agendaIdRef = useRef(agendaId);
   useEffect(() => { agendaIdRef.current = agendaId; }, [agendaId]);
   const [edicao, setEdicao] = useState(null);         // { a, comData, comServico, onSalvo }
+  // Clientes: telefones, anotações, lembretes enviados e a mensagem do lembrete
+  const [clientesExtra, setClientesExtraLS] = useLocalStorage("vp_clientes", { lista: [], lembretes: {}, msg: "" });
+  const clientesRef = useRef(clientesExtra);
+  const [clienteAberto, setClienteAberto] = useState(null);
+  const [agendaDia, setAgendaDia] = useState(null);
+  const [anoClientes, setAnoClientes] = useState(() => today().slice(0, 4));
+  const [historico, setHistorico] = useState({});     // { "2026": { status, eventos } }
   const [toastState, setToastState] = useState(null);
   const [confirmState, setConfirmState] = useState(null);
   const toastTimer = useRef(null);
@@ -1819,6 +2345,7 @@ export default function App() {
   useEffect(() => { atendRef.current = atendimentos; }, [atendimentos]);
   useEffect(() => { servRef.current = servicos; }, [servicos]);
   useEffect(() => { usuarioRef.current = usuario; }, [usuario]);
+  useEffect(() => { clientesRef.current = clientesExtra; }, [clientesExtra]);
 
   // ── Tema ──
   useEffect(() => {
@@ -1855,6 +2382,7 @@ export default function App() {
           totalAtendimentos: listaAtend.length,
           atendimentos: listaAtend,
           servicos: listaServ || [],
+          clientes: (clientesRef.current && clientesRef.current.lista) || [],
         });
       }
       backupDiaRef.current = hoje;
@@ -1946,6 +2474,18 @@ export default function App() {
           }
         }
       } catch {}
+      // Clientes (telefones, anotações, lembretes) — opcional
+      try {
+        const docCli = await dbRef.current.collection("usuarios").doc(uid).collection("dados").doc("clientes").get();
+        if (docCli.exists) {
+          const c = docCli.data() || {};
+          const nuvem = { lista: Array.isArray(c.lista) ? c.lista : [], lembretes: c.lembretes && typeof c.lembretes === "object" ? c.lembretes : {}, msg: typeof c.msg === "string" ? c.msg : "" };
+          setClientesExtraLS(nuvem); clientesRef.current = nuvem;
+        } else if ((clientesRef.current.lista || []).length) {
+          // Telefones salvos só neste celular: sobe para a nuvem
+          dbRef.current.collection("usuarios").doc(uid).collection("dados").doc("clientes").set(clientesRef.current).catch(() => {});
+        }
+      } catch {}
       if (listaNuvem) {
         try { localStorage.setItem("vp_conta_dados", user.email || uid); } catch {}
       } else if ((atendRef.current || []).length > 0) {
@@ -2011,6 +2551,41 @@ export default function App() {
     setServicos(lista);
     const u = usuarioRef.current;
     if (u) salvarNaNuvem(u.uid, "servicos", lista);
+  }
+
+  function salvarClientesExtra(novo) {
+    const limpo = { lista: novo.lista || [], lembretes: novo.lembretes || {}, msg: novo.msg || "" };
+    clientesRef.current = limpo;
+    setClientesExtraLS(limpo);
+    const u = usuarioRef.current;
+    if (u && dbRef.current) {
+      setSyncStatus("syncing");
+      dbRef.current.collection("usuarios").doc(u.uid).collection("dados").doc("clientes").set(limpo).then(() => setSyncStatus("synced")).catch(() => setSyncStatus("error"));
+    }
+  }
+
+  // Histórico do ano pela agenda (para contar visitas de antes do app). Fica guardado no celular por algumas horas.
+  async function carregarHistorico(ano, forcar) {
+    if (!icsRef.current) { setHistorico(h => ({ ...h, [ano]: { status: "sem-agenda", eventos: [] } })); return; }
+    const chave = "vp_hist_" + ano;
+    const anoAtual = today().slice(0, 4);
+    const validade = (ano === anoAtual ? 6 : 24 * 7) * 3600e3;
+    if (!forcar) {
+      try {
+        const c = JSON.parse(localStorage.getItem(chave) || "null");
+        if (c && Array.isArray(c.eventos) && Date.now() - c.em < validade) { setHistorico(h => ({ ...h, [ano]: { status: "ok", eventos: c.eventos } })); return; }
+      } catch {}
+    }
+    setHistorico(h => ({ ...h, [ano]: { status: "carregando", eventos: (h[ano] && h[ano].eventos) || [] } }));
+    try {
+      const fim = ano === anoAtual ? today() : `${ano}-12-31`;
+      const eventos = await buscarEventosPermanente(icsRef.current, [`${ano}-01-01`, fim]);
+      const enxuto = eventos.map(e => ({ id: e.id, summary: e.summary, start: e.start, end: e.end }));
+      setHistorico(h => ({ ...h, [ano]: { status: "ok", eventos: enxuto } }));
+      try { localStorage.setItem(chave, JSON.stringify({ em: Date.now(), eventos: enxuto })); } catch {}
+    } catch {
+      setHistorico(h => ({ ...h, [ano]: { status: "erro", eventos: (h[ano] && h[ano].eventos) || [] } }));
+    }
   }
 
   function tentarSync() {
@@ -2147,6 +2722,14 @@ export default function App() {
 
   const eventos = useMemo(() => gcal.eventos.filter(ev => !ehCompromissoIgnorado(ev.summary, ignorar)).map(ev => eventoParaItem(ev, servicos)).filter(Boolean), [gcal.eventos, servicos, ignorar]);
 
+  const histAno = historico[anoClientes];
+  const itensHist = useMemo(() => ((histAno && histAno.eventos) || []).filter(ev => !ehCompromissoIgnorado(ev.summary, ignorar)).map(ev => eventoParaItem(ev, servicos)).filter(Boolean), [histAno, servicos, ignorar]);
+  useEffect(() => {
+    if (aba === "clientes" && usuario && !historico[anoClientes]) carregarHistorico(anoClientes);
+  }, [aba, anoClientes, usuario]); // eslint-disable-line
+  function abrirClientes(nome) { setClienteAberto(nome || null); setAjustesSub(null); setAba("clientes"); window.scrollTo(0, 0); }
+  function verDiaNaAgenda(data) { setAgendaDia(data); setAjustesSub(null); setAba("agenda"); window.scrollTo(0, 0); }
+
   function ignorarEvento(ev) {
     const antes = ignorar;
     const termo = ev.titulo.trim().toLowerCase();
@@ -2202,7 +2785,7 @@ export default function App() {
     setAba("inicio");
   }
 
-  function irPara(id) { setAba(id); setAjustesSub(null); window.scrollTo(0, 0); }
+  function irPara(id) { setAba(id); setAjustesSub(null); setAgendaDia(null); window.scrollTo(0, 0); }
 
   const ui = { toast, confirmar };
 
@@ -2212,11 +2795,12 @@ export default function App() {
   else conteudo = (
     <div className="app">
       <main>
-        {aba === "inicio" && <AbaInicio atendimentos={atendimentos} usuario={usuario} syncStatus={syncStatus} onRegistrar={() => setRegistrar({ data: today() })} onEditar={abrirEdicao} onTentarSync={tentarSync} onAjustes={() => abrirAjustes()} eventos={eventos} gcal={gcal} onConectar={conectarAgenda} onAtualizarAgenda={carregarEventos} onRegistrarEvento={registrarEvento} onVerAgenda={() => irPara("agenda")} onIgnorarEvento={ignorarEvento} />}
-        {aba === "agenda" && <AbaAgenda atendimentos={atendimentos} eventos={eventos} gcal={gcal} onConectar={conectarAgenda} onAtualizar={carregarEventos} onEditar={abrirEdicao} onLancar={(data) => setRegistrar({ data })} onRegistrarEvento={registrarEvento} onAjustes={() => abrirAjustes()} onIgnorarEvento={ignorarEvento} />}
+        {aba === "inicio" && <AbaInicio atendimentos={atendimentos} usuario={usuario} syncStatus={syncStatus} onRegistrar={() => setRegistrar({ data: today() })} onEditar={abrirEdicao} onTentarSync={tentarSync} onAjustes={() => abrirAjustes()} eventos={eventos} gcal={gcal} onConectar={conectarAgenda} onAtualizarAgenda={carregarEventos} onRegistrarEvento={registrarEvento} onVerAgenda={() => irPara("agenda")} onIgnorarEvento={ignorarEvento} clientesExtra={clientesExtra} onSalvarClientesExtra={salvarClientesExtra} onClientes={() => abrirClientes()} onAbrirCliente={abrirClientes} onVerDia={verDiaNaAgenda} />}
+        {aba === "clientes" && <AbaClientes key={clienteAberto || "lista"} atendimentos={atendimentos} eventos={eventos} itensHist={itensHist} histStatus={(histAno && histAno.status) || "carregando"} ano={anoClientes} setAno={setAnoClientes} extra={clientesExtra} onSalvarExtra={salvarClientesExtra} onVoltar={() => irPara("inicio")} clienteInicial={clienteAberto} onRecarregarHist={() => carregarHistorico(anoClientes, true)} />}
+        {aba === "agenda" && <AbaAgenda key={agendaDia || "hoje"} diaInicial={agendaDia} atendimentos={atendimentos} eventos={eventos} gcal={gcal} onConectar={conectarAgenda} onAtualizar={carregarEventos} onEditar={abrirEdicao} onLancar={(data) => setRegistrar({ data })} onRegistrarEvento={registrarEvento} onAjustes={() => abrirAjustes()} onIgnorarEvento={ignorarEvento} />}
         {aba === "previsao" && <AbaPrevisao atendimentos={atendimentos} eventos={eventos} gcal={gcal} meta={meta} onConectar={conectarAgenda} onAtualizar={carregarEventos} onRegistrarEvento={registrarEvento} onAjustes={() => abrirAjustes()} onMeta={() => abrirAjustes("meta")} onIgnorarEvento={ignorarEvento} />}
         {aba === "relatorios" && <AbaRelatorios atendimentos={atendimentos} onRegistrar={() => setRegistrar({ data: today() })} onAjustes={() => abrirAjustes()} />}
-        {aba === "ajustes" && <AbaAjustes key={ajustesSub || "main"} servicos={servicos} salvarServicos={salvarServicos} atendimentos={atendimentos} salvarAtendimentos={salvarAtendimentos} onLogout={logout} usuario={usuario} syncStatus={syncStatus} ultimoBackup={ultimoBackup} tema={tema} setTema={setTema} onEditar={abrirEdicao} subInicial={ajustesSub} onVoltarInicio={() => irPara(ajustesSub === "meta" ? "previsao" : "inicio")} gcal={gcal} agendaId={agendaId} meta={meta} onSalvarConfig={salvarConfig} onConectarAgenda={conectarAgenda} onDesconectarAgenda={desconectarAgenda} ignorar={ignorar} icsUrl={icsUrl} />}
+        {aba === "ajustes" && <AbaAjustes key={ajustesSub || "main"} clientesExtra={clientesExtra} onSalvarClientesExtra={salvarClientesExtra} servicos={servicos} salvarServicos={salvarServicos} atendimentos={atendimentos} salvarAtendimentos={salvarAtendimentos} onLogout={logout} usuario={usuario} syncStatus={syncStatus} ultimoBackup={ultimoBackup} tema={tema} setTema={setTema} onEditar={abrirEdicao} subInicial={ajustesSub} onVoltarInicio={() => irPara(ajustesSub === "meta" ? "previsao" : "inicio")} gcal={gcal} agendaId={agendaId} meta={meta} onSalvarConfig={salvarConfig} onConectarAgenda={conectarAgenda} onDesconectarAgenda={desconectarAgenda} ignorar={ignorar} icsUrl={icsUrl} />}
       </main>
 
       <nav className="tabbar" aria-label="Menu">

@@ -16,7 +16,7 @@ const responder = (status, corpo) => new Response(JSON.stringify(corpo), {
 const texto = (v) => (v && typeof v === "object" && "val" in v ? String(v.val) : String(v ?? ""));
 const compacto = (d) => d.toISOString().replace(/[-:]/g, "").replace(/\.\d{3}/, "");
 
-// Converte o .ics no mesmo formato que a API do Google devolve ({ id, summary, start:{dateTime|date} })
+// Converte o .ics no mesmo formato que a API do Google devolve ({ id, summary, start:{dateTime|date}, end })
 export function eventosDoIcs(ics, de, ate) {
   const dados = ical.sync.parseICS(ics);
   const itens = [];
@@ -33,6 +33,7 @@ export function eventosDoIcs(ics, de, ate) {
         status: "confirmed",
         summary: texto(o.summary ?? ev.summary),
         start: o.isFullDay ? { date: o.start.toISOString().slice(0, 10) } : { dateTime: o.start.toISOString() },
+        ...(!o.isFullDay && o.end ? { end: { dateTime: o.end.toISOString() } } : {}),
       });
     }
   }

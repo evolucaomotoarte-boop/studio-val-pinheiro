@@ -1,0 +1,84 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { carregar } from "./extrair.mjs";
+const m = await carregar();
+const { lerTituloEvento: ler, registroDoEvento: reg } = m;
+const SERV = [["alo_sem", 180], ["alo_com", 220], ["man_30", 130], ["emg_pe", 70], ["emg_mao", 70], ["bli_sem", 100], ["bli_com", 140], ["bdg_sem", 120]].map(([id, preco]) => ({ id, nome: id, preco }));
+const ev = (id, titulo, inicio, fim) => m.eventoParaItem({ id, summary: titulo, start: { dateTime: inicio }, end: fim ? { dateTime: fim } : undefined }, SERV);
+const dia = (n) => { const d = new Date(); d.setDate(d.getDate() + n); return m.isoLocal(d); };
+
+test("títulos da agenda: pé soma, mão não soma, regras antigas", () => {
+  assert.deepEqual(ler("Carla alongamento e pé").ids, ["alo_sem", "emg_pe"]);
+  assert.deepEqual(ler("Dani blindagem e pé").ids, ["bli_sem", "emg_pe"]);
+  assert.deepEqual(ler("Bia mão e pé").ids, ["emg_mao", "emg_pe"]);
+  assert.deepEqual(ler("Rafa mão blindagem").ids, ["bli_com"]);
+  assert.deepEqual(ler("Isa manutenção alongamento").ids, ["man_30"]);
+  assert.equal(ler("Nati banho grátis").gratis, true);
+  const s1 = ler("Tainara pé 30 pg"); assert.deepEqual([s1.ids[0], s1.sinal, s1.nome], ["emg_pe", 30, "Tainara"]);
+});
+
+test("dois eventos da mesma cliente no dia não se escondem", () => {
+  const e1 = { id: "e1", data: "2026-12-16", nome: "Jaque", servicos: [{ id: "man_30" }] };
+  const e2 = { id: "e2", data: "2026-12-16", nome: "Jaque", servicos: [{ id: "emg_pe" }] };
+  const at = [{ id: 1, data: "2026-12-16", cliente: "Jaque", servicoId: "man_30", valor: 100, agendaEventoId: "e1" }];
+  assert.ok(reg(e1, at)); assert.equal(reg(e2, at), null);
+});
+
+test("conflitos e horários livres", () => {
+  const d = dia(1);
+  const lista = [ev("a", "Ana alongamento", `${d}T08:00:00`, `${d}T10:00:00`), ev("b", "Bia pé", `${d}T09:30:00`, `${d}T10:30:00`), ev("c", "Carla mão", `${d}T12:00:00`, `${d}T13:00:00`), ev("d", "Duda pé", `${d}T13:00:00`)];
+  const r = m.analisarDia(lista);
+  assert.equal(r.conflitos.length, 1);
+  assert.deepEqual(r.conflitos[0].map(x => x.nome), ["Ana", "Bia"]);
+  assert.deepEqual(r.livres.map(l => [l.de, l.ate, l.antesDe]), [[630, 720, "c"]]);   // livre 10:30–12:00
+  assert.equal(lista[3].fim, "14:00");                                                // sem fim = 1 hora
+  assert.equal(m.analisarDia([lista[2], lista[3]]).conflitos.length, 0);              // colados não é conflito
+});
+
+test("telefones", () => {
+  assert.equal(m.limparTelefone("(51) 99999-8888"), "5551999998888");
+  assert.equal(m.limparTelefone("99999-8888"), "5551999998888");
+  assert.equal(m.limparTelefone("+55 51 99999 8888"), "5551999998888");
+  assert.equal(m.limparTelefone("051 3564-1234"), "555135641234");
+  assert.equal(m.limparTelefone("+1 415 555 2671"), "14155552671");
+  assert.equal(m.mostrarTelefone("5551999998888"), "(51) 99999-8888");
+});
+
+test("leitura de contatos: vCard do iPhone/Google, vCard antigo e CSV do Google", () => {
+  const vcf = ["BEGIN:VCARD", "VERSION:3.0", "N:Souza;Jaque;;;", "FN:Jaque Souza", "item1.TEL;type=CELL;type=pref:+55 51 99999-1111", "END:VCARD",
+    "BEGIN:VCARD", "VERSION:2.1", "N;CHARSET=UTF-8;ENCODING=QUOTED-PRINTABLE:;=4A=C3=BA=6C=69=61;;;", "TEL;CELL:51988882222", "END:VCARD",
+    "BEGIN:VCARD", "VERSION:3.0", "FN:Sem Telefone", "END:VCARD"].join("\r\n");
+  assert.deepEqual(m.lerContatos(vcf), [{ nome: "Jaque Souza", tel: "5551999991111" }, { nome: "Júlia", tel: "5551988882222" }]);
+  const csv = 'Name,First Name,Last Name,Phone 1 - Label,Phone 1 - Value\n"Ana Paula, cliente",Ana,Paula,Mobile,(51) 97777-3333 ::: 51 3564-0000\n';
+  assert.deepEqual(m.lerContatos(csv).map(c => c.tel), ["5551977773333", "555135640000"]);
+});
+
+test("sugestão de contato pelo nome da agenda", () => {
+  const contatos = [{ nome: "Jaque Souza", tel: "1" }, { nome: "Jaqueline Cliente", tel: "2" }, { nome: "Ana Paula Unhas", tel: "3" }, { nome: "Ana Maria", tel: "4" }, { nome: "Pedro", tel: "5" }];
+  assert.equal(m.sugerirContatos("Jaque", contatos)[0].tel, "1");
+  assert.deepEqual(m.sugerirContatos("Ana P", contatos).map(c => c.tel), ["3", "4"]);
+  assert.equal(m.sugerirContatos("Carla", contatos).length, 0);
+});
+
+test("clientes: junta registros e agenda sem contar duas vezes", () => {
+  const ano = m.today().slice(0, 4);
+  const d1 = dia(-10), d2 = dia(-3), fut = dia(2);
+  if (!d1.startsWith(ano) || !fut.startsWith(ano)) return; // virada de ano: datas caem em anos diferentes
+  const atend = [{ id: 1, data: d2, cliente: "Jaque", servicoId: "man_30", servicoNome: "Manutenção", valor: 130, agendaEventoId: "h2" }];
+  const hist = [ev("h1", "Jaque alongamento e pé", `${d1}T09:00:00`, `${d1}T11:00:00`), ev("h2", "Jaque manutenção", `${d2}T09:00:00`, `${d2}T10:00:00`),
+    ev("h3", "Dentista", `${d1}T15:00:00`, `${d1}T16:00:00`), ev("h4", "Bia mão cortesia", `${d1}T16:00:00`, `${d1}T17:00:00`)];
+  const fut1 = [ev("f1", "Jaque pé", `${fut}T10:00:00`, `${fut}T11:00:00`)];
+  const cs = m.montarClientes({ atendimentos: atend, itensHist: hist, itensFuturos: fut1, ano });
+  const jaque = cs.find(c => c.nome === "Jaque");
+  assert.equal(jaque.visitas, 2);
+  assert.equal(jaque.gasto, 130 + 180 + 70);     // registro real + estimativa da agenda (alongamento + pé)
+  assert.equal(jaque.proximos.length, 1);
+  assert.equal(jaque.dias.find(d => d.data === d1).estimado, true);
+  assert.equal(cs.some(c => c.nome === "Dentista"), false);   // sem serviço no título não vira cliente
+  const bia = cs.find(c => c.nome === "Bia"); assert.equal(bia.visitas, 1); assert.equal(bia.gasto, 0);
+});
+
+test("texto do lembrete", () => {
+  const e = { nome: "Ana Paula", data: dia(1), hora: "14:00" };
+  assert.equal(m.textoLembrete("Oi, {nome}! {dia} às {hora}.", e, 1), "Oi, Ana! amanhã às 14:00.");
+});
