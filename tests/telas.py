@@ -71,6 +71,35 @@ with sync_playwright() as p:
     page.on("pageerror", lambda e: erros.append(str(e)))
     page.goto(URL)
 
+    # ── Chave desligada (como vai estar no celular da Val): nada novo aparece ──
+    expect(page.get_by_text("Registrar atendimento", exact=True)).to_be_visible(timeout=15000)
+    page.wait_for_timeout(1500)
+    ini = page.locator("main").inner_text()
+    for novo in ["Lembretes", "Clientes\n", "horários batendo", "Histórico, telefones"]:
+        assert novo not in ini, f"'{novo}' apareceu com a chave desligada"
+    foto(page, "0-inicio-desligado")
+    page.get_by_role("button", name="Agenda", exact=True).click()
+    am = hoje + datetime.timedelta(days=1)
+    page.locator("button", has_text=re.compile(rf"^\s*(seg|ter|qua|qui|sex|s[áa]b|dom)\s*{am.day}\s*$", re.I)).first.click()
+    expect(page.get_by_label("Clientes do dia")).to_contain_text("Bia")
+    page.wait_for_timeout(500)
+    ag = page.locator("main").inner_text()
+    assert "Horários batendo" not in ag and "Livre até" not in ag, ag[:400]
+    assert page.locator(".time i").count() == 0
+    foto(page, "0-agenda-desligado")
+    assert "clientes" not in page.evaluate("window.__gravacoes"), "com a chave desligada o app não grava nada de clientes"
+    # liga a chave em Ajustes (só neste aparelho)
+    page.get_by_role("button", name="Início").click()
+    page.get_by_role("button", name="Ajustes").click()
+    chave = page.get_by_role("switch", name="Novidades em teste")
+    chave.scroll_into_view_if_needed()
+    assert chave.get_attribute("aria-checked") == "false"
+    foto(page, "0-ajustes-chave")
+    chave.click()
+    assert chave.get_attribute("aria-checked") == "true"
+    assert page.evaluate("localStorage.getItem('vp_novidades')") == "true"
+    page.goto(URL)
+
     # ── Início: conflito, atalho Clientes e lembretes ──
     expect(page.get_by_role("heading", name="Lembretes")).to_be_visible(timeout=15000)
     alerta = page.get_by_role("alert").first
