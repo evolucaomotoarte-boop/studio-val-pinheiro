@@ -46,8 +46,44 @@ VCF = "\r\n".join(sum([["BEGIN:VCARD", "VERSION:3.0", f"FN:{n}", f"TEL;type=CELL
     ("Isa Unhas", "51988881005"), ("Lu Vizinha", "51988881006"), ("Luciana Trabalho", "51988881007"), ("Pedro Encanador", "51988881008"), ("GKSD cliente unha", "51988881009")]], []))
 open(f"{OUT}/contatos.vcf", "w").write(VCF)
 pedidos = []
+# Google Agenda de mentira para a conexão direta (marcar, remarcar, desmarcar)
+ESTADO = {"direta": False, "falhar": 0, "cal": {}}
+def dt(s): return datetime.datetime.fromisoformat(s.replace("Z", "+00:00"))
+def res(e): return {"id": e["id"], "titulo": e["summary"], "inicio": e["start"]["dateTime"], "fim": e["end"]["dateTime"], "etag": e.get("etag")}
+def vivos(): return [e for e in ESTADO["cal"].values() if e["status"] != "cancelled"]
+def direta(route, corpo):
+    def resp(st, j): route.fulfill(status=st, content_type="application/json", body=json.dumps(j))
+    if not ESTADO["direta"]: return resp(501, {"erro": "sem-conexao-direta"})
+    acao, cal = corpo.get("acao") or "listar", ESTADO["cal"]
+    if acao == "listar":
+        de = dt(corpo["de"]).astimezone()
+        itens = HIST if (de.month == 1 and de.day == 1) else sorted(vivos(), key=lambda e: e["start"]["dateTime"])
+        return resp(200, {"items": itens, "fonte": "google", "escrita": True})
+    if ESTADO["falhar"] > 0:
+        ESTADO["falhar"] -= 1
+        return resp(502, {"erro": "nao-gravou"})
+    if acao in ("criar", "mover"):
+        ini, fim = dt(corpo["inicio"]), dt(corpo["fim"])
+        oc = [e for e in vivos() if e["id"] != corpo["id"] and dt(e["start"]["dateTime"]) < fim and ini < dt(e["end"]["dateTime"])]
+        if acao == "criar" and corpo["id"] in cal and cal[corpo["id"]]["status"] != "cancelled": return resp(200, {"ok": True, "evento": res(cal[corpo["id"]]), "repetido": True})
+        if oc and not corpo.get("forcar"): return resp(409, {"erro": "ocupado", "com": [res(e) for e in oc]})
+        if acao == "criar": cal[corpo["id"]] = {"id": corpo["id"], "status": "confirmed", "etag": '"1"', "summary": corpo["titulo"], "start": {"dateTime": corpo["inicio"]}, "end": {"dateTime": corpo["fim"]}}
+        else:
+            e = cal.get(corpo["id"])
+            if not e or e["status"] == "cancelled": return resp(404, {"erro": "nao-existe"})
+            if corpo.get("etag") and corpo["etag"] != e["etag"]: return resp(409, {"erro": "mudou"})
+            e.update({"start": {"dateTime": corpo["inicio"]}, "end": {"dateTime": corpo["fim"]}, "etag": '"%d"' % (int(e["etag"].strip('"')) + 1)})
+            if corpo.get("titulo"): e["summary"] = corpo["titulo"]
+        return resp(200, {"ok": True, "evento": res(cal[corpo["id"]])})
+    if acao == "apagar":
+        e = cal.get(corpo["id"])
+        if not e or e["status"] == "cancelled": return resp(404, {"erro": "nao-existe"})
+        e["status"] = "cancelled"
+        return resp(200, {"ok": True, "removido": res(e)})
+    return resp(400, {"erro": "pedido"})
 def agenda(route):
     corpo = json.loads(route.request.post_data)
+    if corpo.get("direta") or (corpo.get("acao") or "listar") != "listar": return direta(route, corpo)
     pedidos.append(corpo["de"][:10])
     de = datetime.datetime.fromisoformat(corpo["de"].replace("Z", "+00:00")).astimezone()
     historico = de.month == 1 and de.day == 1
@@ -236,6 +272,88 @@ with sync_playwright() as p:
     page.get_by_role("button", name="Clientes Histórico").click()
     expect(page.get_by_label("Lista de clientes").locator(".row").first).to_be_visible(timeout=10000)
     foto(page, "8-clientes-escuro")
+    # ══ Marcar, remarcar e desmarcar pelo app (conexão direta com o Google de mentira) ══
+    ESTADO["direta"] = True
+    ESTADO["cal"] = {e["id"]: {**e, "etag": '"1"'} for e in ATUAIS + [ev("p1", am, 15, 30, 16, 30, "Dança")]}
+    page.evaluate("localStorage.setItem('vp_tema','light')"); page.reload()
+    expect(page.get_by_role("heading", name="Lembretes")).to_be_visible(timeout=15000)
+    page.get_by_role("button", name="Agenda", exact=True).click()
+    page.locator("button", has_text=re.compile(rf"^\s*(seg|ter|qua|qui|sex|s[áa]b|dom)\s*{am.day}\s*$", re.I)).first.click()
+    dia = page.get_by_label("Clientes do dia")
+    expect(dia).to_contain_text("Compromisso (não é cliente)")          # a Dança ocupa horário, então aparece
+    expect(dia.locator(".row.livre").first).to_contain_text("Livre até 13:00")
+    expect(dia.locator(".row.livre").first).to_contain_text("Sugestão de almoço: 12:00 às 13:00")
+    assert "Livre até 17:00" in dia.inner_text() and "16:30" in dia.inner_text()   # depois da Dança, não depois da Duda
+    foto(page, "12-agenda-marcar")
+    n0 = len(vivos())
+    # 1) marcar num horário livre; a primeira tentativa falha no Google, a segunda grava
+    page.get_by_role("button", name="Marcar às 10:30").click()
+    page.get_by_label("Cliente", exact=True).fill("Ra")
+    page.get_by_label("Clientes", exact=True).get_by_role("button", name="Rafa").click()
+    page.get_by_label("O que vai fazer").fill("manutenção e pé")
+    expect(page.get_by_text("O app lê:")).to_contain_text("Manutenção")
+    page.get_by_role("radio", name="1h30").click()
+    expect(page.get_by_text("10:30 às 12:00")).to_be_visible()
+    page.mouse.move(5, 5); page.wait_for_timeout(400)
+    foto(page, "13-marcar-form")
+    ESTADO["falhar"] = 1
+    page.get_by_role("button", name="Marcar na agenda").click()
+    expect(page.get_by_role("dialog").get_by_role("alert")).to_contain_text("NÃO foi marcado")
+    assert len(vivos()) == n0, "falhou no Google: nada pode ter sido gravado"
+    foto(page, "14-nao-marcado")
+    page.get_by_role("button", name="Tentar de novo").click()
+    expect(page.get_by_text("Marcado no Google Agenda.")).to_be_visible()
+    foto(page, "15-marcado")
+    novo = [e for e in vivos() if e["summary"] == "Rafa manutenção e pé"]
+    assert len(novo) == 1 and len(vivos()) == n0 + 1, [e["summary"] for e in vivos()]
+    assert dt(novo[0]["start"]["dateTime"]).astimezone().strftime("%d %H:%M") == f"{am.day:02d} 10:30" and dt(novo[0]["end"]["dateTime"]).astimezone().strftime("%H:%M") == "12:00"
+    assert re.fullmatch(r"[a-v0-9]{5,64}", novo[0]["id"])
+    page.get_by_text("Fechar", exact=True).click()
+    expect(dia).to_contain_text("Rafa")
+    expect(dia.locator(".row.livre").first).to_contain_text("Livre até 13:00 · 1h")
+    # 2) horário ocupado: o app avisa antes e o Google (servidor) barra
+    page.get_by_role("button", name="Marcar às 12:00").click()
+    page.get_by_label("Cliente", exact=True).fill("Mel")
+    page.get_by_label("O que vai fazer").fill("banho")
+    page.get_by_label("Começa às").fill("13:30")
+    expect(page.get_by_role("dialog").get_by_role("alert")).to_contain_text("Bate com Carla")
+    page.get_by_role("button", name="Marcar na agenda").click()
+    expect(page.get_by_role("heading", name="Horário ocupado")).to_be_visible()
+    expect(page.get_by_label("Quem está no horário")).to_contain_text("Carla mão e pé 30 pg")
+    foto(page, "16-ocupado")
+    assert len(vivos()) == n0 + 1
+    page.get_by_role("button", name="Mudar horário").click()
+    page.get_by_label("Começa às").fill("12:00")
+    expect(page.get_by_text("pega o almoço")).to_be_visible()                  # lembrete, não impede
+    page.get_by_label("Fechar").click()
+    # 3) remarcar a Rafa para 16:30, meia hora
+    page.get_by_role("button", name="Remarcar ou desmarcar Rafa").click()
+    page.get_by_role("button", name="Remarcar", exact=True).click()
+    page.get_by_label("Começa às").fill("16:30")
+    page.get_by_role("radio", name="30 min").click()
+    page.get_by_role("button", name="Remarcar na agenda").click()
+    expect(page.get_by_text("Remarcado no Google Agenda.")).to_be_visible()
+    r = [e for e in vivos() if e["summary"] == "Rafa manutenção e pé"][0]
+    assert dt(r["start"]["dateTime"]).astimezone().strftime("%H:%M") == "16:30" and dt(r["end"]["dateTime"]).astimezone().strftime("%H:%M") == "17:00"
+    page.get_by_text("Fechar", exact=True).click()
+    # 4) desmarcar a Duda e desfazer pelo histórico
+    page.get_by_role("button", name="Remarcar ou desmarcar Duda").click()
+    page.get_by_role("button", name="Desmarcar", exact=True).click()
+    page.get_by_role("alertdialog").get_by_role("button", name="Desmarcar").click()
+    expect(page.get_by_role("status")).to_contain_text("Desmarcado no Google Agenda")
+    assert ESTADO["cal"]["a4"]["status"] == "cancelled"
+    expect(dia).not_to_contain_text("Duda")
+    page.wait_for_timeout(4300)
+    page.get_by_role("button", name="Alterações recentes").click()
+    alt = page.get_by_label("Alterações", exact=True)
+    expect(alt.locator(".row")).to_have_count(3)
+    foto(page, "17-alteracoes")
+    alt.get_by_role("button", name="Desfazer").click()
+    expect(page.get_by_role("status")).to_contain_text("Horário marcado de novo")
+    assert len([e for e in vivos() if e["summary"] == "Duda blindagem"]) == 1
+    banco = page.evaluate("window.__db")
+    assert banco["atendimentos"]["lista"] == ATEND and "atendimentos" not in page.evaluate("window.__gravacoes")
+    assert len(banco["clientes"]["agendaLog"]) == 4 and banco["clientes"]["lista"], banco["clientes"].get("agendaLog")
     assert not erros, erros
     print("OK: todas as verificações passaram")
     b.close()
