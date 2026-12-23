@@ -354,6 +354,55 @@ with sync_playwright() as p:
     banco = page.evaluate("window.__db")
     assert banco["atendimentos"]["lista"] == ATEND and "atendimentos" not in page.evaluate("window.__gravacoes")
     assert len(banco["clientes"]["agendaLog"]) == 4 and banco["clientes"]["lista"], banco["clientes"].get("agendaLog")
+    # ══ Pagamento dividido (vale para todo mundo, não depende da chave) ══
+    page.get_by_label("Fechar").click()
+    page.wait_for_timeout(4300)
+    page.get_by_role("button", name="Registrar atendimento").click()
+    page.get_by_label("Categorias").locator("xpath=following::button[contains(@class,'row')][1]").click()
+    page.locator("#reg-valor").fill("130")
+    page.get_by_role("button", name="Dividir (parte em cada forma)").click()
+    page.get_by_label("PIX", exact=True).fill("50")
+    page.get_by_role("button", name=re.compile("^Salvar")).last.click()
+    expect(page.get_by_role("dialog").get_by_role("alert")).to_contain_text("pelo menos duas formas")
+    assert len(page.evaluate("window.__db")["atendimentos"]["lista"]) == len(ATEND), "divisão errada não pode salvar"
+    page.get_by_label("Dinheiro", exact=True).fill("70")
+    expect(page.get_by_text("faltam R$ 10")).to_be_visible()
+    page.get_by_label("Dinheiro", exact=True).fill("")
+    page.get_by_role("button", name="Pôr o resto em Dinheiro").click()
+    assert page.get_by_label("Dinheiro", exact=True).input_value() == "80"
+    expect(page.get_by_text("Fechou R$ 130.")).to_be_visible()
+    page.get_by_role("group", name="Dividir o pagamento").scroll_into_view_if_needed()
+    foto(page, "18-pagamento-dividido")
+    page.get_by_role("button", name=re.compile("^Salvar")).last.click()
+    page.wait_for_timeout(600)
+    lista = page.evaluate("window.__db")["atendimentos"]["lista"]
+    assert lista[:len(ATEND)] == ATEND or all(a in lista for a in ATEND), "os atendimentos antigos têm que continuar iguais"
+    novo = [a for a in lista if a not in ATEND]
+    assert len(novo) == 1 and novo[0]["valor"] == 130 and novo[0]["formaPagamento"] == "Dividido", novo
+    assert novo[0]["pagamentos"] == [{"forma": "PIX", "valor": 50}, {"forma": "Dinheiro", "valor": 80}], novo[0]["pagamentos"]
+    page.get_by_role("button", name="Início").click()
+    expect(page.locator("main")).to_contain_text("PIX R$ 50 + Dinheiro R$ 80")
+    page.wait_for_timeout(4300)
+    page.locator(".row", has_text="PIX R$ 50 + Dinheiro R$ 80").first.scroll_into_view_if_needed()
+    foto(page, "19-inicio-dividido")
+    # relatório: o dividido entra nas duas formas e o total fecha
+    page.get_by_role("button", name="Relatórios").click()
+    rel = page.get_by_label("Por forma de pagamento")
+    rel.scroll_into_view_if_needed()
+    txt = rel.inner_text()
+    assert "Dinheiro" in txt and "R$ 80" in txt and "Dividido" not in txt, txt
+    foto(page, "20-relatorio-formas")
+    # editar: trocar o dividido por cartão limpa a divisão
+    page.get_by_role("button", name="Início").click()
+    page.locator(".row", has_text="PIX R$ 50 + Dinheiro R$ 80").first.click()
+    expect(page.get_by_role("heading", name="Editar atendimento")).to_be_visible()
+    assert page.get_by_label("PIX", exact=True).input_value() == "50" and page.get_by_label("Dinheiro", exact=True).input_value() == "80"
+    page.get_by_role("button", name="Cartão", exact=True).click()
+    page.get_by_role("button", name="Salvar alterações").click()
+    page.wait_for_timeout(500)
+    ed = [a for a in page.evaluate("window.__db")["atendimentos"]["lista"] if a not in ATEND][0]
+    assert ed["formaPagamento"] == "Cartão" and ed["pagamentos"] == [] and ed["valor"] == 130, ed
+    assert all(a in page.evaluate("window.__db")["atendimentos"]["lista"] for a in ATEND)
     assert not erros, erros
     print("OK: todas as verificações passaram")
     b.close()

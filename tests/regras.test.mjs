@@ -99,3 +99,30 @@ test("texto do lembrete", () => {
   const e = { nome: "Ana Paula", data: dia(1), hora: "14:00" };
   assert.equal(m.textoLembrete("Oi, {nome}! {dia} às {hora}.", e, 1), "Oi, Ana! amanhã às 14:00.");
 });
+
+test("pagamento dividido: confere a soma, reparte entre serviços e soma certo no relatório", () => {
+  const lista = m.listaPartes({ PIX: "50", "Cartão": "", Dinheiro: "80,50" });
+  assert.deepEqual(lista, [{ forma: "PIX", valor: 50 }, { forma: "Dinheiro", valor: 80.5 }]);
+  assert.equal(m.somaPartes(lista), 130.5);
+  assert.equal(m.erroDivisao(lista, 130.5), "");
+  assert.match(m.erroDivisao(lista, 150), /Faltam/);
+  assert.match(m.erroDivisao(lista, 100), /Passou/);
+  assert.match(m.erroDivisao(m.listaPartes({ PIX: "130" }), 130), /duas formas/);
+  // dois serviços (130 + 90 = 220) pagos com 100 no Pix e 120 em dinheiro
+  const itens = [{ valor: 130 }, { valor: 90 }];
+  const rep = m.repartirPagamento(itens, [{ forma: "PIX", valor: 100 }, { forma: "Dinheiro", valor: 120 }]);
+  const tot = (f) => rep.flat().filter(p => p.forma === f).reduce((s, p) => s + Math.round(p.valor * 100), 0) / 100;
+  assert.equal(tot("PIX"), 100); assert.equal(tot("Dinheiro"), 120);                    // nenhum centavo se perde
+  rep.forEach((ps, i) => assert.equal(Math.round(ps.reduce((s, p) => s + p.valor, 0) * 100), itens[i].valor * 100));
+  // relatório: registro antigo (uma forma só) continua igual; dividido soma sempre o valor inteiro
+  assert.deepEqual(m.partesPagamento({ valor: 130, formaPagamento: "PIX" }), [{ forma: "PIX", valor: 130 }]);
+  assert.deepEqual(m.partesPagamento({ valor: 130 }), [{ forma: "Não informado", valor: 130 }]);
+  const div = m.partesPagamento({ valor: 130, formaPagamento: "Dividido", pagamentos: [{ forma: "PIX", valor: 50 }, { forma: "Dinheiro", valor: 80 }] });
+  assert.equal(div.reduce((s, p) => s + p.valor, 0), 130);
+  // com sinal de 30 já pago: dividiu só os 100 restantes, mas o relatório conta os 130
+  const comSinal = m.partesPagamento({ valor: 130, sinal: 30, formaPagamento: "Dividido", pagamentos: [{ forma: "PIX", valor: 40 }, { forma: "Cartão", valor: 60 }] });
+  assert.ok(Math.abs(comSinal.reduce((s, p) => s + p.valor, 0) - 130) < 1e-9);
+  assert.equal(m.partesPagamento({ valor: 130, formaPagamento: "Cartão", pagamentos: [] })[0].forma, "Cartão");   // deixou de ser dividido
+  assert.match(m.textoPagamento({ formaPagamento: "Dividido", pagamentos: [{ forma: "PIX", valor: 50 }, { forma: "Dinheiro", valor: 80 }] }), /PIX.*50.*\+.*Dinheiro.*80/);
+  assert.equal(m.textoPagamento({ formaPagamento: "PIX" }), "PIX");
+});

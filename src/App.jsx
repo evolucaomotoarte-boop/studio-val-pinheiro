@@ -191,6 +191,63 @@ const PAG = {
 };
 const pagInfo = (f) => PAG[f] || { ic:"list", cls:"", cor:"var(--text-3)" };
 
+// ── Pagamento dividido (parte no Pix, parte em dinheiro...) ──
+// O atendimento fica com formaPagamento "Dividido" e pagamentos: [{ forma, valor }]. Registros antigos não mudam.
+const FORMA_DIVIDIDO = "Dividido";
+const centavos = (v) => Math.round((Number(v) || 0) * 100);
+const partesVazias = () => Object.fromEntries(FORMAS_PAGAMENTO.map(f => [f, ""]));
+const listaPartes = (partes) => FORMAS_PAGAMENTO.map(f => ({ forma: f, valor: centavos(lerValor(String(partes[f] ?? "")) || 0) / 100 })).filter(p => p.valor > 0);
+const somaPartes = (lista) => lista.reduce((s, p) => s + centavos(p.valor), 0) / 100;
+// Confere a divisão: pelo menos duas formas e a soma tem que fechar com o total
+function erroDivisao(lista, total) {
+  if (lista.length < 2) return "Preencha o valor de pelo menos duas formas.";
+  const dif = centavos(total) - centavos(somaPartes(lista));
+  if (dif > 0) return `Faltam ${fmtV(dif / 100)} para fechar ${fmtV(total)}.`;
+  if (dif < 0) return `Passou ${fmtV(-dif / 100)} de ${fmtV(total)}.`;
+  return "";
+}
+// Um pagamento dividido que cobre vários serviços: reparte cada forma na proporção do valor de cada serviço (centavos exatos)
+function repartirPagamento(itens, lista) {
+  const total = itens.reduce((s, i) => s + centavos(i.valor), 0);
+  const res = itens.map(() => []);
+  lista.forEach(p => {
+    let resto = centavos(p.valor);
+    itens.forEach((it, i) => {
+      const q = i === itens.length - 1 ? resto : Math.min(resto, total ? Math.round(centavos(p.valor) * centavos(it.valor) / total) : 0);
+      resto -= q;
+      if (q > 0) res[i].push({ forma: p.forma, valor: q / 100 });
+    });
+  });
+  return res;
+}
+// Para os relatórios: quanto entrou em cada forma. A soma é sempre o valor inteiro do atendimento.
+function partesPagamento(a) {
+  const ps = Array.isArray(a.pagamentos) ? a.pagamentos.filter(p => p && p.valor > 0 && p.forma) : [];
+  const soma = somaPartes(ps);
+  if (ps.length < 2 || soma <= 0) return [{ forma: a.formaPagamento || "Não informado", valor: a.valor }];
+  return ps.map(p => ({ forma: p.forma, valor: a.valor * p.valor / soma }));
+}
+const textoPagamento = (a) => (Array.isArray(a.pagamentos) && a.pagamentos.length > 1 ? a.pagamentos.map(p => `${p.forma} ${fmtV(p.valor)}`).join(" + ") : a.formaPagamento);
+
+function DividirPagamento({ total, partes, setPartes, erro, id }) {
+  const lista = listaPartes(partes);
+  const falta = (centavos(total) - centavos(somaPartes(lista))) / 100;
+  return (
+    <div className="dividir" role="group" aria-label="Dividir o pagamento">
+      {FORMAS_PAGAMENTO.map(f => (
+        <div className="dividir-linha" key={f}>
+          <label htmlFor={`${id}-${f}`}><Icon n={pagInfo(f).ic} />{f}</label>
+          <div className="input"><span>R$</span><input id={`${id}-${f}`} inputMode="decimal" autoComplete="off" placeholder="0" value={partes[f] ?? ""} onChange={e => setPartes({ ...partes, [f]: e.target.value })} /></div>
+          <button className="link" disabled={falta <= 0 || !!String(partes[f] ?? "").trim()} onClick={() => setPartes({ ...partes, [f]: String(falta.toFixed(2)).replace(".", ",").replace(/,00$/, "") })} aria-label={`Pôr o resto em ${f}`}>o resto</button>
+        </div>
+      ))}
+      <p className={"help" + (erro ? " err" : "")} role={erro ? "alert" : undefined} aria-live="polite">
+        {erro ? <><Icon n="alert" className="i i-sm" />{erro}</> : falta === 0 && lista.length >= 2 ? <><Icon n="check" className="i i-sm" />Fechou {fmtV(total)}.</> : falta > 0 ? `Total ${fmtV(total)} · faltam ${fmtV(falta)}` : `Passou ${fmtV(-falta)} de ${fmtV(total)}`}
+      </p>
+    </div>
+  );
+}
+
 // ── GOOGLE AGENDA ────────────────────────────────────────────────────────────
 const GCAL_SCOPE = "https://www.googleapis.com/auth/calendar.readonly";
 const AGENDA_PADRAO = "lbhome20@gmail.com";
@@ -551,6 +608,8 @@ function RegistrarSheet({ servicos, data, pre, onClose, onSalvar }) {
   const [sel, setSel] = useState(p.servico || null);
   const [valor, setValor] = useState(p.servico && p.servico.preco > 0 ? String(p.servico.preco) : "");
   const [pag, setPag] = useState("PIX");
+  const [partes, setPartes] = useState(partesVazias);
+  const [erroPag, setErroPag] = useState("");
   const [cliente, setCliente] = useState(p.cliente || "");
   const [obs, setObs] = useState(p.obs || "");
   const [erro, setErro] = useState("");
@@ -566,6 +625,8 @@ function RegistrarSheet({ servicos, data, pre, onClose, onSalvar }) {
 
   const totalCarrinho = carrinho.reduce((s, i) => s + i.valor, 0);
   const valorAtual = lerValor(valor) || 0;
+  // O pagamento dividido cobre este serviço e os que estão na lista esperando a forma de pagamento; o sinal já pago fica de fora
+  const totalDividir = Math.max(0, centavos(valorAtual) + carrinho.filter(i => i.herdaPag).reduce((s, i) => s + centavos(i.valor), 0) - centavos(sinal)) / 100;
 
   function escolher(sv) {
     setSel(sv); setValor(sv.preco > 0 ? String(sv.preco) : ""); setErro(""); setEtapa(2);
@@ -577,14 +638,29 @@ function RegistrarSheet({ servicos, data, pre, onClose, onSalvar }) {
     if (sinal > 0) it.sinal = sinal; // o sinal fica registrado junto do atendimento
     return it;
   }
-  function limpar() { setEtapa(1); setSel(null); setValor(""); setObs(""); setCliente(p.cliente || ""); setPag("PIX"); setErro(""); }
-  function adicionarOutro() { const it = montarItem(); if (!it) return; if (it.sinal) setSinalUsado(true); setCarrinho(c => [...c, it]); limpar(); }
+  function limpar() { setEtapa(1); setSel(null); setValor(""); setObs(""); setCliente(p.cliente || ""); setPag("PIX"); setPartes(partesVazias()); setErroPag(""); setErro(""); }
+  function adicionarOutro() {
+    const it = montarItem(); if (!it) return;
+    if (it.sinal) setSinalUsado(true);
+    // Com "Dividir" escolhido, a divisão é feita no fim, sobre o total: este serviço espera a forma de pagamento
+    setCarrinho(c => [...c, pag === FORMA_DIVIDIDO ? { ...it, formaPagamento: "PIX", herdaPag: true } : it]); limpar();
+  }
   function salvarTudo(incluirAtual) {
     let itens = [...carrinho];
     if (incluirAtual) {
       const it = montarItem(); if (!it) return;
-      itens = itens.map(x => x.herdaPag ? { ...x, formaPagamento: pag } : x);
-      itens.push(it);
+      if (pag === FORMA_DIVIDIDO) {
+        const lista = listaPartes(partes);
+        const e = erroDivisao(lista, totalDividir);
+        if (e) { setErroPag(e); return; }
+        const cobertos = [...itens.filter(x => x.herdaPag), it];
+        const rep = repartirPagamento(cobertos, lista);
+        const pronto = new Map(cobertos.map((x, i) => [x.tempId, rep[i].length > 1 ? { ...x, formaPagamento: FORMA_DIVIDIDO, pagamentos: rep[i] } : { ...x, formaPagamento: (rep[i][0] && rep[i][0].forma) || lista[0].forma }]));
+        itens = [...itens.map(x => pronto.get(x.tempId) || x), pronto.get(it.tempId)];
+      } else {
+        itens = itens.map(x => x.herdaPag ? { ...x, formaPagamento: pag } : x);
+        itens.push(it);
+      }
     }
     if (!itens.length) return;
     onSalvar(itens.map(({ tempId, herdaPag, ...resto }) => resto));
@@ -626,7 +702,7 @@ function RegistrarSheet({ servicos, data, pre, onClose, onSalvar }) {
           <div className="card-h"><h3>Para salvar ({carrinho.length})</h3><span className="num" style={{ fontSize:17 }}>{fmtV(totalCarrinho)}</span></div>
           {carrinho.map(it => (
             <div className="row" key={it.tempId} style={{ minHeight:56 }}>
-              <div className="r-main"><b>{it.servicoNome}</b><small>{it.formaPagamento}{it.cliente ? ` · ${it.cliente}` : ""}</small></div>
+              <div className="r-main"><b>{it.servicoNome}</b><small>{it.herdaPag ? "pagamento no fim" : it.formaPagamento}{it.cliente ? ` · ${it.cliente}` : ""}</small></div>
               <div className="r-val">{fmtV(it.valor)}</div>
               <button className="icon-btn" style={{ background:"transparent", color:"var(--danger)" }} onClick={() => setCarrinho(c => c.filter(x => x.tempId !== it.tempId))} aria-label={`Tirar ${it.servicoNome} da lista`}><Icon n="trash" /></button>
             </div>
@@ -675,9 +751,11 @@ function RegistrarSheet({ servicos, data, pre, onClose, onSalvar }) {
             <span className="lbl">{sinal > 0 ? "Como pagou o restante?" : "Forma de pagamento"}</span>
             <div className="pay">
               {FORMAS_PAGAMENTO.map(f => (
-                <button key={f} className={pag === f ? "on" : ""} aria-pressed={pag === f} onClick={() => setPag(f)}><Icon n={pagInfo(f).ic} />{f}</button>
+                <button key={f} className={pag === f ? "on" : ""} aria-pressed={pag === f} onClick={() => { setPag(f); setErroPag(""); }}><Icon n={pagInfo(f).ic} />{f}</button>
               ))}
+              <button className={"wide" + (pag === FORMA_DIVIDIDO ? " on" : "")} aria-pressed={pag === FORMA_DIVIDIDO} onClick={() => { setPag(FORMA_DIVIDIDO); setErroPag(""); }}><Icon n="list" />Dividir (parte em cada forma)</button>
             </div>
+            {pag === FORMA_DIVIDIDO && <DividirPagamento id="reg-div" total={totalDividir} partes={partes} setPartes={(v) => { setPartes(v); setErroPag(""); }} erro={erroPag} />}
           </div>
           <div className="field">
             <label htmlFor="reg-cliente">Cliente (opcional)</label>
@@ -702,6 +780,10 @@ function EditarSheet({ a, comData, comServico, sugestoes, onClose, onSalvar, onE
     servicoNome: a.servicoNome, valor: String(a.valor).replace(".", ","),
     formaPagamento: a.formaPagamento || "PIX", cliente: a.cliente || "", obs: a.obs || "", data: a.data, eventoId: null,
   });
+  const dividido0 = Array.isArray(a.pagamentos) && a.pagamentos.length > 1;
+  const [partes, setPartes] = useState(() => ({ ...partesVazias(), ...(dividido0 ? Object.fromEntries(a.pagamentos.map(p => [p.forma, String(p.valor).replace(".", ",")])) : {}) }));
+  const [erroPag, setErroPag] = useState("");
+  const totalDividir = Math.max(0, centavos(lerValor(f.valor) || 0) - centavos(a.sinal || 0)) / 100;
   const [erro, setErro] = useState("");
   const set = (k, v) => { setF(prev => ({ ...prev, [k]: v })); setErro(""); };
 
@@ -710,6 +792,12 @@ function EditarSheet({ a, comData, comServico, sugestoes, onClose, onSalvar, onE
     if (!valor || valor <= 0) { setErro("valor"); return; }
     if (comData && !f.data) { setErro("data"); return; }
     const mud = { valor, formaPagamento: f.formaPagamento, cliente: f.cliente.trim(), obs: f.obs.trim() };
+    if (f.formaPagamento === FORMA_DIVIDIDO) {
+      const lista = listaPartes(partes);
+      const e = erroDivisao(lista, totalDividir);
+      if (e) { setErroPag(e); return; }
+      mud.pagamentos = lista;
+    } else if (dividido0) mud.pagamentos = [];   // deixou de ser dividido
     if (comServico && f.servicoNome.trim()) mud.servicoNome = f.servicoNome.trim();
     if (comData) mud.data = f.data;
     if (f.eventoId) mud.agendaEventoId = f.eventoId;
@@ -735,8 +823,10 @@ function EditarSheet({ a, comData, comServico, sugestoes, onClose, onSalvar, onE
       <div className="field">
         <span className="lbl">Forma de pagamento</span>
         <div className="pay">
-          {FORMAS_PAGAMENTO.map(p => <button key={p} className={f.formaPagamento === p ? "on" : ""} aria-pressed={f.formaPagamento === p} onClick={() => set("formaPagamento", p)}><Icon n={pagInfo(p).ic} />{p}</button>)}
+          {FORMAS_PAGAMENTO.map(p => <button key={p} className={f.formaPagamento === p ? "on" : ""} aria-pressed={f.formaPagamento === p} onClick={() => { set("formaPagamento", p); setErroPag(""); }}><Icon n={pagInfo(p).ic} />{p}</button>)}
+          <button className={"wide" + (f.formaPagamento === FORMA_DIVIDIDO ? " on" : "")} aria-pressed={f.formaPagamento === FORMA_DIVIDIDO} onClick={() => { set("formaPagamento", FORMA_DIVIDIDO); setErroPag(""); }}><Icon n="list" />Dividir (parte em cada forma)</button>
         </div>
+        {f.formaPagamento === FORMA_DIVIDIDO && <DividirPagamento id="ed-div" total={totalDividir} partes={partes} setPartes={(v) => { setPartes(v); setErroPag(""); }} erro={erroPag} />}
       </div>
       <div className="field">
         <label htmlFor="ed-cli">Cliente</label>
@@ -769,7 +859,7 @@ function EditarSheet({ a, comData, comServico, sugestoes, onClose, onSalvar, onE
 // Linha de atendimento reaproveitada nas listas
 function LinhaAtendimento({ a, onClick, mostrarData }) {
   const p = pagInfo(a.formaPagamento);
-  const detalhes = [a.cliente, a.formaPagamento, mostrarData ? diaCurto(a.data) : null].filter(Boolean).join(" · ");
+  const detalhes = [a.cliente, textoPagamento(a), mostrarData ? diaCurto(a.data) : null].filter(Boolean).join(" · ");
   return (
     <button className="row" onClick={onClick}>
       <div className={"ic-box " + p.cls}><Icon n={p.ic} /></div>
@@ -1376,7 +1466,7 @@ function AbaRelatorios({ atendimentos, onRegistrar, onAjustes }) {
   const ticket = count ? total / count : 0;
 
   const porPag = {};
-  dados.forEach(a => { const f = a.formaPagamento || "Não informado"; porPag[f] = (porPag[f] || 0) + a.valor; });
+  dados.forEach(a => partesPagamento(a).forEach(p => { porPag[p.forma] = (porPag[p.forma] || 0) + p.valor; }));
   const pagOrdenado = Object.entries(porPag).sort((a, b) => b[1] - a[1]);
 
   const servicoCount = {};
@@ -2293,7 +2383,7 @@ function AbaAjustes({ novidades, setNovidades, clientesExtra, onSalvarClientesEx
 
   function exportarCSV() {
     const header = "Data,Serviço,Categoria,Forma de Pagamento,Cliente,Valor,Obs";
-    const rows = atendimentos.map(a => `${a.data},"${a.servicoNome}","${a.categoria || ""}","${a.formaPagamento || ""}","${a.cliente || ""}",${a.valor},"${a.obs || ""}"`);
+    const rows = atendimentos.map(a => `${a.data},"${a.servicoNome}","${a.categoria || ""}","${textoPagamento(a) || ""}","${a.cliente || ""}",${a.valor},"${a.obs || ""}"`);
     const csv = [header, ...rows].join("\n");
     const blob = new Blob(["﻿" + csv], { type: "text/csv;charset=utf-8;" });
     const url = URL.createObjectURL(blob);
