@@ -126,3 +126,31 @@ test("pagamento dividido: confere a soma, reparte entre serviços e soma certo n
   assert.match(m.textoPagamento({ formaPagamento: "Dividido", pagamentos: [{ forma: "PIX", valor: 50 }, { forma: "Dinheiro", valor: 80 }] }), /PIX.*50.*\+.*Dinheiro.*80/);
   assert.equal(m.textoPagamento({ formaPagamento: "PIX" }), "PIX");
 });
+
+test("pé só cutícula e lixar (sem esmaltação) é a cutilagem do pé, não a esmaltação", () => {
+  const ler = (t) => m.lerTituloEvento(t).ids;
+  // o caso da Suelen, 28/12
+  assert.deepEqual(ler("Suelen mão blindagem e pé só cutícula e lixar sem esmaltação"), ["bli_com", "cut_pe"]);
+  assert.equal(m.lerTituloEvento("Suelen mão blindagem e pé só cutícula e lixar sem esmaltação").nome, "Suelen");
+  assert.deepEqual(ler("Suelen mão, blindagem e pé só cutícula e lixar sem esmaltação"), ["bli_com", "cut_pe"]);
+  assert.deepEqual(ler("Ana pé só cutícula"), ["cut_pe"]);
+  assert.deepEqual(ler("Ana pé cutícula e lixamento"), ["cut_pe"]);
+  assert.deepEqual(ler("Ana pé sem esmaltação"), ["cut_pe"]);
+  assert.deepEqual(ler("Ana mão e pé sem esmaltação"), ["emg_mao", "cut_pe"]);
+  assert.deepEqual(ler("Ana cutícula pé"), ["cut_pe"]);
+  assert.deepEqual(ler("Ana cut pé"), ["cut_pe"]);
+  assert.deepEqual(ler("Ana cutícula mão"), ["cut_mao"]);
+  assert.deepEqual(ler("Ana mão só cutícula"), ["cut_mao"]);
+  assert.deepEqual(ler("Ana cutícula"), ["cut_mao"]);
+  // "sem esmaltação" não vira "com"
+  assert.deepEqual(ler("Bia blindagem sem esmaltação"), ["bli_sem"]);
+  assert.deepEqual(ler("Bia banho sem esm"), ["bdg_sem"]);
+  assert.deepEqual(ler("Bia blindagem com esmaltação"), ["bli_com"]);
+  // o que já funcionava continua igual
+  assert.deepEqual(ler("Jaque manutenção e pé"), ["man_30", "emg_pe"]);
+  assert.deepEqual(ler("Lu mão e pé"), ["emg_mao", "emg_pe"]);
+  assert.deepEqual(ler("Isa mão blindagem"), ["bli_com"]);
+  assert.deepEqual(ler("Duda blindagem e pé"), ["bli_sem", "emg_pe"]);
+  assert.deepEqual(ler("Ana alongamento e pé"), ["alo_sem", "emg_pe"]);
+  assert.deepEqual(ler("Luiza banho"), ["bdg_sem"]);
+});

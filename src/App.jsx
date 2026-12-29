@@ -262,7 +262,7 @@ const PALAVRAS_SERVICO = [
   { chaves:["bli","blind","blindagem"], id:"bli_sem", com:"bli_com", exemplo:"bli" },
   { chaves:["alo","along","alongamento"], id:"alo_sem", com:"alo_com", exemplo:"alo" },
   { chaves:["man","manut","manutencao"], id:"man_30", exemplo:"manut" },
-  { chaves:["cut","cutilagem"], id:"cut_mao", pe:"cut_pe", exemplo:"cut" },
+  { chaves:["cut","cutilagem","cuticula","cuticulas","cuticulagem","lixar","lixamento","lixa"], id:"cut_mao", pe:"cut_pe", exemplo:"cut" },
   { chaves:["fran","francesinha"], id:"dec_fra", exemplo:"francesinha" },
   { chaves:["dec","decoracao"], id:"dec_par", exemplo:"dec" },
   { chaves:["cromado","cromo"], id:"poc_cro", exemplo:"cromado" },
@@ -277,11 +277,21 @@ const PRIORIDADE_SERVICO = ["alo_sem","alo_com","man_30","man_pos_sem","man_pos_
 // "Tainara pé 30 pg" → { nome:"Tainara", ids:["emg_pe"], sinal:30 }
 function lerTituloEvento(titulo) {
   const palavras = String(titulo || "").trim().split(/\s+/).filter(Boolean);
-  const toks = palavras.map(p => semAcento(p).replace(/[^a-z0-9.,]/g, ""));
+  // vírgula e ponto só valem dentro de número ("30,50"); no fim da palavra ("mão,") são pontuação
+  const toks = palavras.map(p => semAcento(p).replace(/[^a-z0-9.,]/g, "").replace(/^[.,]+|[.,]+$/g, ""));
   // "mão" junto de banho, bli ou alo quer dizer que tem esmaltação em gel → versão COM.
   // "pé" é outro serviço (esmaltação nos pés), então NÃO muda o serviço de mão: na dúvida, menor valor.
   const temMao = toks.some(t => t === "mao" || t === "maos");
-  const temCom = temMao || toks.some(t => t === "com" || t === "c" || t === "esm" || t.startsWith("esmalt"));
+  // "sem esmaltação" não conta como "com": só vale a palavra de esmaltação que NÃO vem depois de "sem"
+  const ehEsm = (t) => t === "esm" || t.startsWith("esmalt");
+  const temCom = temMao || toks.some((t, i) => t === "com" || t === "c" || (ehEsm(t) && toks[i - 1] !== "sem"));
+  const ehPe = (t) => t === "pe" || t === "pes" || t === "pezinho";
+  const ehMao = (t) => t === "mao" || t === "maos";
+  const ENCHE = ["so", "somente", "apenas", "e", "de", "do", "da", "no", "na", "nos", "nas", "o", "a", "os", "as"];
+  const SEM_ESM = { emg_pe: "cut_pe", emg_mao: "cut_mao", bli_com: "bli_sem", bdg_com: "bdg_sem", alo_com: "alo_sem", man_pos_com: "man_pos_sem" };
+  const porTok = {};      // qual serviço cada palavra do título gerou
+  let ultimo = null;      // último serviço lido (para o "sem esmaltação" que vem depois)
+  const tirar = (id) => { const k = ids.indexOf(id); if (k >= 0) ids.splice(k, 1); };
   let gratis = false;
   const ids = [];
   const usados = new Set();
@@ -300,16 +310,34 @@ function lerTituloEvento(titulo) {
     }
     if (PALAVRAS_GRATIS.includes(t)) { gratis = true; fimNome = Math.min(fimNome, i); continue; }
     if (t === "sinal" && /^\d/.test(prox)) { sinal += parseFloat(prox.replace(",", ".")); usados.add(i + 1); fimNome = Math.min(fimNome, i); continue; }
+    // "pé sem esmaltação" = só cutícula e lixamento; "blindagem sem esmaltação" = versão sem. Vale para o serviço que veio antes.
+    if (t === "sem" && ehEsm(prox)) {
+      usados.add(i + 1);
+      if (ultimo && SEM_ESM[ultimo]) { const novo = SEM_ESM[ultimo]; tirar(ultimo); if (!ids.includes(novo)) ids.push(novo); Object.keys(porTok).forEach(k => { if (porTok[k] === ultimo) porTok[k] = novo; }); ultimo = novo; }
+      continue;
+    }
     const regra = PALAVRAS_SERVICO.find(r => r.chaves.includes(t));
     if (regra) {
       fimNome = Math.min(fimNome, i);
       let id = regra.id;
-      if (regra.pe && (prox === "pe" || prox === "pes")) { id = regra.pe; usados.add(i + 1); }
+      if (regra.pe && ehPe(prox)) { id = regra.pe; usados.add(i + 1); }
+      else if (regra.pe && ehMao(prox)) { usados.add(i + 1); }     // "cutícula mão": é a cutilagem da mão, não soma esmaltação
+      else if (regra.pe) {
+        // "pé só cutícula e lixar": a cutícula é do pé (ou da mão) que veio logo antes, e troca a esmaltação por ela
+        for (let j = i - 1; j >= 0 && j >= i - 4; j--) {
+          if (ENCHE.includes(toks[j])) continue;
+          if (porTok[j] === "cut_pe" || porTok[j] === "cut_mao") id = porTok[j];
+          else if (ehPe(toks[j]) && porTok[j] === "emg_pe") { id = "cut_pe"; tirar("emg_pe"); porTok[j] = "cut_pe"; }
+          else if (ehMao(toks[j]) && porTok[j] === "emg_mao") { id = "cut_mao"; tirar("emg_mao"); porTok[j] = "cut_mao"; }
+          break;
+        }
+      }
       else if (regra.alo && ["alo","along","alongamento"].includes(prox)) { id = regra.alo; usados.add(i + 1); }
       else if (regra.com && temCom) id = regra.com;
       // "manutenção após 30 dias" → manutenção após (menor valor, a menos que tenha "com")
       if (id === "man_30" && toks.some(x => x === "apos" || x === "depois")) id = temCom ? "man_pos_com" : "man_pos_sem";
       if (!ids.includes(id)) ids.push(id);
+      porTok[i] = id; ultimo = id;
     }
   }
   // "manutenção (do) alongamento" é um serviço só: a manutenção
